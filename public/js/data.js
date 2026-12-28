@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.0 — shared game data (original content only).
-export const VERSION = '2.0.0';
+// SHADOW ESCAPE V2.1 — shared game data (original content only).
+export const VERSION = '2.1.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,
@@ -76,8 +76,25 @@ export const QUALITY = {
   ultra:  { label: 'Ultra',  pixelRatio: 2.0,  shadows: true,  particles: 2400, fog: true },
 };
 
+export const DIFFICULTIES = {
+  easy:      { id:'easy', label:'Easy', sense:0.75, speed:0.88, hearing:0.7, memory:0.4, ambush:0, searchTime:0.7, barricadeDps:14, desc:'Slower, deafer monster. Learn the maps.' },
+  normal:    { id:'normal', label:'Normal', sense:1, speed:1, hearing:1, memory:1, ambush:0.35, searchTime:1, barricadeDps:22, desc:'The intended nightmare.' },
+  hard:      { id:'hard', label:'Hard', sense:1.22, speed:1.1, hearing:1.35, memory:1.6, ambush:0.65, searchTime:1.5, barricadeDps:32, desc:'Sharper senses, longer memory, real ambushes.' },
+  nightmare: { id:'nightmare', label:'Nightmare', sense:1.45, speed:1.2, hearing:1.7, memory:2.4, ambush:1, searchTime:2.2, barricadeDps:45, desc:'It remembers everything. Good luck.' },
+};
+export const difficultyById = id => DIFFICULTIES[id] || DIFFICULTIES.normal;
+// Personality traits (0..1): aggression, patience, curiosity. Shown in lobby.
+export const PERSONALITIES = {
+  shadow:  { aggression:0.7, patience:0.9, curiosity:0.4, label:'Patient hunter — waits in darkness' },
+  stalker: { aggression:0.55, patience:0.6, curiosity:0.95, label:'Curious listener — investigates every sound' },
+  crawler: { aggression:0.95, patience:0.2, curiosity:0.5, label:'Relentless — fast, direct, impatient' },
+  watcher: { aggression:0.4, patience:1, curiosity:0.3, label:'Still sentinel — punishes movement' },
+  phantom: { aggression:0.6, patience:0.5, curiosity:0.85, label:'Trickster — lures and ambushes' },
+};
+export const INVENTORY_SLOTS = 6;
 export const mapById = id => MAPS.find(m => m.id === id) || MAPS[0];
 export const monsterById = id => MONSTERS.find(m => m.id === id) || MONSTERS[0];
+export const personalityOf = def => PERSONALITIES[def?.id] || { aggression:.6, patience:.6, curiosity:.6, label:'Unpredictable' };
 export const outfitById = id => OUTFITS.find(o => o.id === id) || OUTFITS[0];
 
 // Deterministic RNG so every client builds the identical map from the host seed.

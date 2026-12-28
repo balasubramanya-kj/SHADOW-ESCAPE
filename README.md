@@ -1,7 +1,7 @@
-# 👁️ SHADOW ESCAPE V2.0
+# 👁️ SHADOW ESCAPE V2.1
 
 A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
-1–6 players co-op (or one player as the monster) across 6 haunted maps, hunted by
+1–6 players co-op (or one player as the monster) across 6 haunted maps (12 after Stage 2), hunted by
 5 original monsters with distinct AI. Teen-safe: no gore, no gambling, opt-in voice.
 
 ## ▶ Run it (one command)
@@ -110,3 +110,13 @@ action relay → score → disconnect/reconnect → quick match.
 Teen-safe content. Voice chat is **strictly opt-in** (mic requested only on
 tap), chat is profanity-filtered, and every player has **block/mute** and
 **report** controls in the lobby. No monetization.
+
+## 🆕 v2.1.0 — Advanced Survival + Smart Monster AI
+Sanity (darkness/proximity drain, light/teammates restore, whispers + camera sway when low),
+heartbeat by distance/chase/sanity, flashlight battery tiers + spare-battery swap (R) +
+random malfunctions (shake-fix with F/LIGHT), noise meter feeding monster hearing,
+injury/limp + bandages (B), limited 6-slot inventory (batteries/bandages/medkits/bottles/planks,
+X drops), throwable noise bottles (G), pushable furniture, door barricades with planks (V,
+monster smashes through over time). AI: sound detection, last-known tracking, room/hiding-spot
+search, seen-hiding checks, hiding-spot + route memory, objective ambushes, per-monster
+personalities, Easy/Normal/Hard/Nightmare difficulty (solo + lobby).

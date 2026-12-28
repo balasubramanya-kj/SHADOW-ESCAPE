@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.0 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.1 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.0.0">
+<link rel="stylesheet" href="css/style.css?v=2.1.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -44,7 +44,7 @@
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.0.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.1.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -56,6 +56,9 @@
     <div id="map-grid" class="card-grid"></div>
     <h3>Monster</h3>
     <div id="monster-grid" class="card-grid"></div>
+    <h3>AI Difficulty</h3>
+    <div class="row-btns" id="difficulty-row"></div>
+    <p class="hint" id="difficulty-desc"></p>
     <div class="row-btns">
       <button class="mbtn" data-back>← Back</button>
       <button class="mbtn" id="btn-random">🎲 Random</button>
@@ -90,6 +93,10 @@
     <div class="lobby-settings">
       <label>Map <select id="lobby-map"></select></label>
       <label>Monster <select id="lobby-monster"></select></label>
+      <label>AI Difficulty <select id="lobby-difficulty">
+        <option value="easy">Easy</option><option value="normal" selected>Normal</option>
+        <option value="hard">Hard</option><option value="nightmare">Nightmare</option>
+      </select></label>
       <label>Your role
         <select id="lobby-role">
           <option value="survivor">🧍 Survivor (co-op vs AI)</option>
@@ -175,9 +182,9 @@
     <h2>How to Play</h2>
     <p><b>Goal:</b> Find all keys/fuses → solve the puzzle terminal → escape through the green door before time runs out. The monster is hunting the whole time.</p>
     <h3>PC controls</h3>
-    <p>WASD move · Mouse look (click game to lock) · <b>Shift</b> run · <b>C</b> crouch · <b>Space</b> jump · <b>F</b> flashlight · <b>E</b> interact / hold to revive · <b>H</b> use medkit · Esc pause</p>
+    <p>WASD move · Mouse look (click game to lock) · <b>Shift</b> run · <b>C</b> crouch · <b>Space</b> jump · <b>F</b> flashlight (shake-fix malfunction) · <b>E</b> interact / hold to revive · <b>H</b> medkit · <b>B</b> bandage · <b>G</b> throw noise bottle · <b>V</b> barricade door · <b>R</b> swap battery · <b>X</b> drop item · Esc pause</p>
     <h3>Mobile controls</h3>
-    <p>Left joystick to move, drag right side to look. Buttons: USE, JUMP, CROUCH, RUN, LIGHT, HEAL. Landscape recommended.</p>
+    <p>Left joystick to move, drag right side to look. Buttons: USE, JUMP, CROUCH, RUN, LIGHT, HEAL, BANDAGE, THROW, BARRICADE. Watch sanity, noise and injury bars! Landscape recommended.</p>
     <h3>Survival tips</h3>
     <ul>
       <li>🔦 Flashlight reveals The Shadow but drains battery — grab batteries.</li>
@@ -210,6 +217,9 @@
       <div class="bar-row"><span>❤️</span><div class="bar"><div id="bar-health" class="fill health"></div></div></div>
       <div class="bar-row"><span>⚡</span><div class="bar"><div id="bar-stamina" class="fill stamina"></div></div></div>
       <div class="bar-row" id="row-battery"><span>🔦</span><div class="bar"><div id="bar-battery" class="fill battery"></div></div><span id="hud-medkits"></span></div>
+      <div class="bar-row"><span>🧠</span><div class="bar"><div id="bar-sanity" class="fill sanity"></div></div></div>
+      <div class="bar-row"><span>🔊</span><div class="bar"><div id="bar-noise" class="fill noise"></div></div><span id="hud-injury"></span></div>
+      <div id="hud-inventory"></div>
     </div>
     <div id="hud-fps"></div>
     <button id="btn-pause" class="hud-btn">⏸</button>
@@ -263,6 +273,6 @@
 <div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
 <div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
 
-<script type="module" src="js/main.js?v=2.0.0"></script>
+<script type="module" src="js/main.js?v=2.1.0"></script>
 </body>
 </html>

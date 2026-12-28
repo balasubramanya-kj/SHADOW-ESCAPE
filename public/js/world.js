@@ -216,7 +216,7 @@ export function buildWorld(scene, map, seed, quality) {
     const col = spot.vertical
       ? { minX: spot.x - 0.35, maxX: spot.x + 0.35, minZ: spot.z - 1.2, maxZ: spot.z + 1.2 }
       : { minX: spot.x - 1.2, maxX: spot.x + 1.2, minZ: spot.z - 0.35, maxZ: spot.z + 0.35 };
-    const door = { id: 'door' + i, x: spot.x, z: spot.z, open: 0, target: 0, pivot, col, locked: false };
+    const door = { id: 'door' + i, x: spot.x, z: spot.z, open: 0, target: 0, pivot, col, locked: false, vertical: spot.vertical, barricadeHp: 0, barricadeMesh: null };
     col.door = door; colliders.push(col); wallColliders.push(col);
     doors.push(door);
     interactables.push({ id: door.id, type: 'door', x: spot.x, z: spot.z, radius: 2.8, label: 'Open / Close Door', door });
@@ -258,6 +258,16 @@ export function buildWorld(scene, map, seed, quality) {
       addBox(x, z, s, s, s, propColors.crate, { ry: rng() * 0.6 });
       if (rng() < 0.4) addBox(x, z, s * 0.7, s * 0.7, s * 0.7, 0x7d6a4c, { y: s + s * 0.35, ry: rng() });
     }
+  }
+  // Pushable furniture (environmental interaction): shove to block a doorway.
+  const pushables = [];
+  for (let i = 0; i < 4; i++) {
+    const x = (rng() - 0.5) * (W - 14), z = (rng() - 0.5) * (D - 14);
+    if (!clearOf(x, z, 6) || Math.abs(z) < 3) continue;
+    const mesh = addBox(x, z, 1.1, 1.1, 1.1, 0x77603f, { ry: 0 });
+    const col = colliders[colliders.length - 1];
+    const item = { id: 'push' + i, type: 'push', x, z, radius: 2.6, label: 'Push Furniture', mesh, col };
+    pushables.push(item); interactables.push(item);
   }
   // Lockers (hide) + cots (hide under) on every map
   for (let i = 0; i < 5; i++) {
@@ -363,6 +373,28 @@ export function buildWorld(scene, map, seed, quality) {
       return g;
     });
   }
+  for (let i = 0; i < 3; i++) {
+    addItem('bandage' + i, 'bandage', 'Pick up Bandage', () => {
+      const g = new THREE.Group();
+      g.add(new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.28), new THREE.MeshStandardMaterial({ color: 0xf0d9b5, roughness: .6 })));
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.1), new THREE.MeshBasicMaterial({ color: 0xe23b4e }));
+      g.add(stripe); return g;
+    });
+  }
+  for (let i = 0; i < 4; i++) {
+    addItem('bottle' + i, 'bottle', 'Pick up Noise Bottle', () => {
+      const g = new THREE.Group();
+      const b = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.42, 9), new THREE.MeshStandardMaterial({ color: 0x3a7a5a, roughness: .25, metalness: .1, transparent: true, opacity: .85 }));
+      g.add(b); return g;
+    });
+  }
+  for (let i = 0; i < 4; i++) {
+    addItem('plank' + i, 'plank', 'Pick up Plank (barricade)', () => {
+      const g = new THREE.Group();
+      const pl = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.09, 0.26), new THREE.MeshStandardMaterial({ color: 0x9a7448, roughness: .95 }));
+      pl.rotation.z = 0.5; g.add(pl); return g;
+    });
+  }
   // Note with keypad code (code maps) near spawn area but not at spawn
   let code = null;
   if (map.puzzle === 'code') {
@@ -397,6 +429,37 @@ export function buildWorld(scene, map, seed, quality) {
       escLight.color.set(v ? 0x2eff8a : 0xff3b30);
       escDoorMesh.material.emissive.set(v ? 0x1d7a44 : 0xff3b30);
     },
+    pushables,
+    setBarricade(doorId, hp) {
+      const door = doors.find(d => d.id === doorId); if (!door) return;
+      door.barricadeHp = Math.max(0, hp);
+      if (door.barricadeHp > 0) {
+        door.target = 0;
+        if (!door.barricadeMesh) {
+          const g = new THREE.Group();
+          for (let i = 0; i < 3; i++) {
+            const plank = new THREE.Mesh(new THREE.BoxGeometry(door.vertical ? 0.14 : 2.5, 0.3, door.vertical ? 2.5 : 0.14),
+              new THREE.MeshStandardMaterial({ color: 0x8a6844, roughness: .95 }));
+            plank.position.set(door.x + (door.vertical ? 0.35 : 0), 0.7 + i * 0.75, door.z + (door.vertical ? 0 : 0.35));
+            plank.rotation[door.vertical ? 'x' : 'z'] = (i - 1) * 0.16;
+            g.add(plank);
+          }
+          door.barricadeMesh = g; group.add(g);
+        }
+        door.barricadeMesh.visible = true;
+        const f = 0.35 + 0.65 * (door.barricadeHp / 100);
+        door.barricadeMesh.scale.set(1, f, 1);
+      } else if (door.barricadeMesh) door.barricadeMesh.visible = false;
+    },
+    pushFurniture(id, dx, dz) {
+      const it = pushables.find(x => x.id === id); if (!it) return false;
+      const nx = Math.max(-W / 2 + 1.5, Math.min(W / 2 - 1.5, it.x + dx));
+      const nz = Math.max(-D / 2 + 1.5, Math.min(D / 2 - 1.5, it.z + dz));
+      if (wallColliders.some(c => nx > c.minX - .6 && nx < c.maxX + .6 && nz > c.minZ - .6 && nz < c.maxZ + .6 && !c.door)) return false;
+      it.x = nx; it.z = nz; it.mesh.position.x = nx; it.mesh.position.z = nz;
+      it.col.minX = nx - .55; it.col.maxX = nx + .55; it.col.minZ = nz - .55; it.col.maxZ = nz + .55;
+      return true;
+    },
     takeItem(id) {
       const item = itemMeshes.get(id);
       if (item && !item.taken) { item.taken = true; item.mesh.visible = false; item.glow.visible = false; return true; }
@@ -406,7 +469,7 @@ export function buildWorld(scene, map, seed, quality) {
       pos.x = Math.max(-W / 2 + radius + 0.4, Math.min(W / 2 - radius - 0.4, pos.x));
       pos.z = Math.max(-D / 2 + radius + 0.4, Math.min(D / 2 - radius - 0.4, pos.z));
       for (const c of colliders) {
-        if (c.door && c.door.open > 0.55) continue;
+        if (c.door && c.door.open > 0.55 && !(c.door.barricadeHp > 0)) continue;
         const nx = Math.max(c.minX, Math.min(c.maxX, pos.x));
         const nz = Math.max(c.minZ, Math.min(c.maxZ, pos.z));
         const dx = pos.x - nx, dz = pos.z - nz;
@@ -431,7 +494,7 @@ export function buildWorld(scene, map, seed, quality) {
       for (let i = 1; i < steps; i++) {
         const t = i / steps, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
         for (const c of wallColliders) {
-          if (c.door && c.door.open > 0.55) continue;
+          if (c.door && c.door.open > 0.55 && !(c.door.barricadeHp > 0)) continue;
           if (x > c.minX && x < c.maxX && z > c.minZ && z < c.maxZ) return true;
         }
       }
@@ -439,6 +502,7 @@ export function buildWorld(scene, map, seed, quality) {
     },
     update(dt, t) {
       for (const door of doors) {
+        if (door.barricadeHp > 0) door.target = 0;
         door.open += (door.target - door.open) * Math.min(1, dt * 5);
         door.pivot.rotation.y = door.open * 1.9;
       }

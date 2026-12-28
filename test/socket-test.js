@@ -1,7 +1,7 @@
 // Automated tests: data integrity + two-client Socket.IO multiplayer flow.
 // Usage: start server (PORT=3100 npm start), then: BASE=http://localhost:3100 npm test
 import { io } from 'socket.io-client';
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS } from '../public/js/data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES } from '../public/js/data.js';
 import { readFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://localhost:3100';
@@ -27,11 +27,12 @@ const unwired = buttonIds.filter(id => !main.includes(`$('${id}')`));
 check(`every menu/UI button wired (${buttonIds.length} buttons)`, unwired.length === 0);
 if (unwired.length) console.log('    unwired:', unwired);
 check('touch controls code present', readFileSync(new URL('../public/js/game.js', import.meta.url), 'utf8').includes('joystick'));
-check('version 2.0.0 in UI', html.includes('v2.0.0'));
+check('current version in UI', html.includes('v' + VERSION));
+check('4 AI difficulties defined', Object.keys(DIFFICULTIES).length === 4);
 
 console.log('== HTTP ==');
 const health = await (await fetch(BASE + '/health')).json();
-check('/health ok + version', health.ok && health.version === '2.0.0');
+check('/health ok + version', health.ok && health.version === VERSION);
 check('/health reports persistence mode honestly', typeof health.persistence === 'string');
 const home = await (await fetch(BASE + '/')).text();
 check('/ serves game page', home.includes('SHADOW') && home.includes('ESCAPE'));
@@ -76,13 +77,14 @@ b.emit('setRole', 'survivor');
 await sleep(200);
 
 // ready + settings + start
-a.emit('updateSettings', { map: 'forest', monster: 'stalker' });
+a.emit('updateSettings', { map: 'forest', monster: 'stalker', difficulty: 'hard' });
 b.emit('setReady', true);
 await sleep(300);
 const startA = wait(a, 'gameStarted'), startB = wait(b, 'gameStarted');
 a.emit('startGame');
 const [gsA, gsB] = await Promise.all([startA, startB]);
 check('match started for both with same seed', gsA.seed === gsB.seed && gsA.settings.map === 'forest');
+check('difficulty setting synced', gsA.settings.difficulty === 'hard');
 
 // position sync A -> B
 const posP = wait(b, 'playerState');
@@ -108,6 +110,15 @@ const actP = wait(a, 'action');
 b.emit('action', { type: 'pickup', itemId: 'key1' });
 const act = await actP;
 check('action relayed to host', act.type === 'pickup' && act.from === joinedB.playerId);
+
+// noise / barricade action relay (Stage 1)
+const noiseP = wait(a, 'action');
+b.emit('action', { type: 'noise', x: 3, z: 4, loud: 1.2 });
+const noiseAct = await noiseP;
+check('noise action relayed to host', noiseAct.type === 'noise' && noiseAct.x === 3);
+const barrP = wait(b, 'action');
+a.emit('action', { type: 'barricade', doorId: 'door0', hp: 100 });
+check('barricade action relayed', (await barrP).hp === 100);
 
 // score submit + leaderboard
 const scoreAck = wait(a, 'scoreAck');

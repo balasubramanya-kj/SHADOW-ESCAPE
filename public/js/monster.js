@@ -1,8 +1,21 @@
-// Monster AI: patrol / investigate / chase / search with per-monster abilities.
-// Runs on the host (or solo). Grid A* navigation around walls/props/closed doors.
+// Monster AI: patrol / investigate / chase / search / ambush with per-monster
+// abilities, personalities, difficulty scaling, sound detection, memory of
+// hiding spots/routes and hiding-place checks. Host/solo authoritative.
+import { difficultyById, personalityOf } from './data.js';
 export class MonsterAI {
-  constructor(def, world) {
+  constructor(def, world, opts = {}) {
     this.def = def; this.world = world;
+    this.difficulty = difficultyById(opts.difficulty);
+    this.personality = personalityOf(def);
+    // small per-match variance so the same monster never plays identically
+    const v = () => 0.92 + Math.random() * 0.16;
+    this.speedMul = this.difficulty.speed * v() * (0.9 + this.personality.aggression * 0.2);
+    this.senseMul = this.difficulty.sense * v();
+    this.memory = { hideSpots: new Map(), routes: [], lastKnown: new Map() };
+    this.prevVisible = new Map(); this.searchQueue = []; this.searchTimer = 0;
+    this.ambushTimer = 26 + Math.random() * 30; this.ambushPoint = null; this.silent = false;
+    this.heardNoise = null; this.checkingHide = null; this.blind = !!opts.blind; // Silent Escape
+    this.frozenByLook = true;
     const { W, D } = world.bounds;
     this.pos = { x: W / 2 - 6, z: -D / 2 + 6 }; // far from survivor spawn
     this.yaw = 0; this.state = 'patrol'; this.targetId = null;
@@ -15,7 +28,7 @@ export class MonsterAI {
 
   cellBlocked(x, z) {
     for (const c of this.world.colliders) {
-      if (c.door && c.door.open > 0.55) continue;
+      if (c.door && c.door.open > 0.55 && !(c.door.barricadeHp > 0)) continue;
       if (x > c.minX - 0.5 && x < c.maxX + 0.5 && z > c.minZ - 0.5 && z < c.maxZ + 0.5) return true;
     }
     return false;
@@ -70,17 +83,26 @@ export class MonsterAI {
   }
 
   detectionOf(p) {
-    if (p.dead || p.escaped) return 0;
+    if (p.dead || p.escaped || p.spectator) return 0;
     const dist = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
     const los = !this.world.losBlocked(this.pos.x, this.pos.z, p.x, p.z);
     const def = this.def;
-    if (p.hidden) return (los && dist < 2.2 && this.state === 'chase') ? 0.6 : 0;
-    let range = def.detect;
+    if (p.hidden) {
+      // Seen entering this hiding spot? It will check it (fair telegraph).
+      if (this.checkingHide && p.hideSpotId && this.checkingHide.id === p.hideSpotId && dist < 3) return 0.95;
+      return (los && dist < 2.2 && this.state === 'chase') ? 0.6 : 0;
+    }
+    // Sound-based detection: noise 0..1 (sprint/jump/doors/barricade/throw).
+    const noise = p.noise ?? (p.running && p.moving ? 0.85 : p.moving ? (p.crouch ? 0.12 : 0.45) : 0.03);
+    const hearRange = noise * 34 * this.difficulty.hearing * (def.id === 'stalker' ? 1.5 : 1);
+    if (this.blind) return dist < hearRange ? Math.min(1, 1.25 - dist / Math.max(1, hearRange)) : 0;
+    if (!los && dist < hearRange && noise > 0.35) return Math.min(0.85, 1.1 - dist / Math.max(1, hearRange));
+    let range = def.detect * this.senseMul;
     if (p.flashlight) range += 4;
     if (p.crouch) range *= 0.55;
     if (def.id === 'stalker') {
-      if (p.running && p.moving) range = 26;               // hears running anywhere nearby
-      else if (p.moving && !p.crouch) range = Math.max(range, 14);
+      if (p.running && p.moving) range = 26 * this.difficulty.hearing;               // hears running anywhere nearby
+      else if (p.moving && !p.crouch) range = Math.max(range, 14 * this.difficulty.hearing);
       else if (p.crouch && p.moving) range = 4;
       const heard = dist < range && (p.running || dist < 5);
       if (heard && p.moving) return Math.min(1, 1.2 - dist / range);
@@ -117,12 +139,81 @@ export class MonsterAI {
     return false;
   }
 
-  // players: [{id,x,z,yaw,crouch,hidden,running,moving,flashlight,downed,dead,escaped}]
+  hearNoise(x, z, loudness = 1) {
+    const dist = Math.hypot(x - this.pos.x, z - this.pos.z);
+    const radius = 30 * loudness * this.difficulty.hearing * (this.def.id === 'stalker' ? 1.5 : 1);
+    if (dist > radius || this.state === 'chase') return false;
+    this.heardNoise = { x, z };
+    this.state = 'investigate'; this.waypoint = { x, z }; this.repathTimer = 0;
+    this.events.push({ type: 'heardNoise', x, z });
+    return true;
+  }
+  rememberHide(spotId, x, z) {
+    if (!spotId) return;
+    const cur = this.memory.hideSpots.get(spotId) || { id: spotId, x, z, count: 0 };
+    cur.count++; cur.x = x; cur.z = z;
+    this.memory.hideSpots.set(spotId, cur);
+  }
+  rememberedSpot() {
+    let best = null;
+    for (const s of this.memory.hideSpots.values()) if (!best || s.count > best.count) best = s;
+    return best && best.count * this.difficulty.memory >= 1 ? best : null;
+  }
+  startSearch(around) {
+    this.state = 'search'; this.searchTimer = 7 * this.difficulty.searchTime * (0.6 + this.personality.patience);
+    this.searchQueue = [];
+    const spots = [...(this.world.hideSpots || [])]
+      .sort((a, b) => Math.hypot(a.x - around.x, a.z - around.z) - Math.hypot(b.x - around.x, b.z - around.z))
+      .slice(0, 3);
+    for (const h of spots) this.searchQueue.push({ x: h.x, z: h.z, hideId: h.id });
+    for (let i = 0; i < 3; i++) this.searchQueue.push({ x: around.x + (Math.random() - .5) * 14, z: around.z + (Math.random() - .5) * 14 });
+    const mem = this.rememberedSpot();
+    if (mem) this.searchQueue.unshift({ x: mem.x, z: mem.z, hideId: mem.id });
+    this.waypoint = this.searchQueue.shift() || around;
+    this.checkingHide = this.waypoint.hideId ? { id: this.waypoint.hideId } : null;
+    this.repathTimer = 0;
+  }
+  maybeAmbush(dt, players) {
+    if (this.state !== 'patrol' || this.difficulty.ambush <= 0) return;
+    this.ambushTimer -= dt * this.difficulty.ambush * (0.5 + this.personality.patience);
+    if (this.ambushTimer > 0) return;
+    this.ambushTimer = 45 + Math.random() * 45;
+    const anchors = [this.world.escapePos, this.world.puzzlePos].filter(Boolean);
+    if (!anchors.length) return;
+    const a = anchors[Math.floor(Math.random() * anchors.length)];
+    // wait offset from the objective, not on top of it (fair)
+    this.ambushPoint = { x: a.x + (Math.random() - .5) * 8, z: a.z + (Math.random() - .5) * 8 };
+    if (this.cellBlocked(this.ambushPoint.x, this.ambushPoint.z)) return;
+    this.state = 'ambush'; this.waypoint = this.ambushPoint; this.repathTimer = 0;
+    this.events.push({ type: 'ambushSet' });
+  }
+
+  // players: [{id,x,z,yaw,crouch,hidden,hideSpotId,noise,running,moving,flashlight,downed,dead,escaped}]
   // returns attack target player or null
   update(dt, players) {
     this.events = [];
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
-    const alive = players.filter(p => !p.dead && !p.escaped);
+    const alive = players.filter(p => !p.dead && !p.escaped && !p.spectator);
+    // Observe hiding transitions: seen slipping into a locker/bed -> check it.
+    for (const p of alive) {
+      const los = !this.world.losBlocked(this.pos.x, this.pos.z, p.x, p.z);
+      const distP = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
+      const visibleNow = !p.hidden && los && distP < 20 * this.senseMul && !this.blind;
+      if (p.hidden && this.prevVisible.get(p.id) && p.hideSpotId) {
+        this.rememberHide(p.hideSpotId, p.x, p.z);
+        this.checkingHide = { id: p.hideSpotId };
+        this.state = 'investigate'; this.waypoint = { x: p.x, z: p.z }; this.repathTimer = 0;
+        this.events.push({ type: 'hideSeen', targetId: p.id });
+      } else if (p.hidden && p.hideSpotId && Math.random() < dt * 0.02 * this.difficulty.memory) {
+        this.rememberHide(p.hideSpotId, p.x, p.z); // occasional memory by difficulty
+      }
+      if (visibleNow) {
+        this.memory.lastKnown.set(p.id, { x: p.x, z: p.z, at: Date.now() });
+        if (Math.random() < dt * 0.25) { this.memory.routes.push({ x: p.x, z: p.z }); if (this.memory.routes.length > 24) this.memory.routes.shift(); }
+      }
+      this.prevVisible.set(p.id, visibleNow);
+    }
+    this.maybeAmbush(dt, alive);
     let best = null, bestDet = 0;
     for (const p of alive) {
       const d = this.detectionOf(p);
@@ -141,15 +232,24 @@ export class MonsterAI {
     } else if (this.state === 'chase') {
       this.loseTimer += dt;
       if (best && bestDet > 0.2) { this.lastSeen = { x: best.x, z: best.z }; this.loseTimer = 0; }
-      if (this.loseTimer > 4) { this.state = 'search'; this.waypoint = this.lastSeen; this.repathTimer = 0; }
-    } else if (best && bestDet > 0.25 && this.state === 'patrol') {
+      if (this.loseTimer > 3 + this.personality.patience * 2) this.startSearch(this.lastSeen || this.pos);
+    } else if (best && bestDet > 0.25 && (this.state === 'patrol' || this.state === 'ambush')) {
       this.state = 'investigate'; this.waypoint = { x: best.x, z: best.z }; this.repathTimer = 0;
     }
+
+    if (this.state === 'ambush') {
+      this.silent = true;
+      const near = alive.find(p => !p.hidden && Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 9);
+      if (near && this.waypoint && Math.hypot(this.waypoint.x - this.pos.x, this.waypoint.z - this.pos.z) < 2.5) {
+        this.state = 'chase'; this.targetId = near.id; this.lastSeen = { x: near.x, z: near.z };
+        this.events.push({ type: 'ambush', targetId: near.id });
+      }
+    } else this.silent = false;
 
     // Abilities on a timer
     this.abilityTimer -= dt;
     if (this.abilityTimer <= 0) {
-      this.abilityTimer = 7 + Math.random() * 6;
+      this.abilityTimer = (7 + Math.random() * 6) / (0.6 + this.personality.curiosity);
       const seenByAnyone = this.isLookedAt(alive);
       if (this.def.id === 'phantom' && this.state !== 'chase') {
         this.events.push({ type: 'fakeSound' });
@@ -174,17 +274,28 @@ export class MonsterAI {
       goal = t ? { x: t.x, z: t.z } : this.lastSeen;
       speed = this.def.chaseSpeed;
       if (this.def.id === 'shadow') speed *= 1.12; // faster in darkness
-    } else if (this.state === 'investigate' || this.state === 'search') {
+    } else if (this.state === 'investigate' || this.state === 'search' || this.state === 'ambush') {
       goal = this.waypoint;
-      speed = this.def.speed * 1.15;
+      speed = this.def.speed * (this.state === 'ambush' ? 1.05 : 1.15);
+      if (this.state === 'search') {
+        this.searchTimer -= dt;
+        if (this.searchTimer <= 0) { this.state = 'patrol'; this.waypoint = null; this.checkingHide = null; }
+      }
       if (goal && Math.hypot(goal.x - this.pos.x, goal.z - this.pos.z) < 1.6) {
-        this.state = 'patrol'; this.waypoint = null;
+        if (this.state === 'search' && this.searchQueue.length) {
+          this.waypoint = this.searchQueue.shift();
+          this.checkingHide = this.waypoint.hideId ? { id: this.waypoint.hideId } : null;
+          this.repathTimer = 0; goal = this.waypoint;
+        } else if (this.state !== 'ambush') { this.state = 'patrol'; this.waypoint = null; if (this.state !== 'search') this.checkingHide = null; }
       }
     }
     if (this.state === 'patrol' || !goal) {
       if (!this.waypoint || Math.hypot(this.waypoint.x - this.pos.x, this.waypoint.z - this.pos.z) < 1.8) {
         const { W, D } = this.world.bounds;
-        for (let tries = 0; tries < 12; tries++) {
+        const mem = this.rememberedSpot();
+        if (mem && Math.random() < 0.3 * this.difficulty.memory) this.waypoint = { x: mem.x, z: mem.z };
+        else if (this.memory.routes.length && Math.random() < 0.25) this.waypoint = { ...this.memory.routes[Math.floor(Math.random() * this.memory.routes.length)] };
+        else for (let tries = 0; tries < 12; tries++) {
           const x = (Math.random() - 0.5) * (W - 8), z = (Math.random() - 0.5) * (D - 8);
           if (!this.cellBlocked(x, z)) { this.waypoint = { x, z }; break; }
         }
@@ -207,7 +318,7 @@ export class MonsterAI {
         const dist = Math.hypot(dx, dz);
         if (dist < 0.7) this.pathIdx++;
         else {
-          const step = Math.min(dist, speed * dt);
+          const step = Math.min(dist, speed * this.speedMul * dt);
           this.pos.x += dx / dist * step;
           this.pos.z += dz / dist * step;
           this.yaw = Math.atan2(-dx, -dz);
@@ -222,7 +333,8 @@ export class MonsterAI {
     // Attack
     if (this.attackCooldown <= 0 && !this.frozen) {
       for (const p of alive) {
-        if (p.downed || p.hidden) continue;
+        if (p.downed) continue;
+        if (p.hidden && !(this.checkingHide && p.hideSpotId === this.checkingHide.id)) continue;
         if (Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 1.7) {
           this.attackCooldown = 1.6;
           return p;
@@ -233,10 +345,10 @@ export class MonsterAI {
   }
 
   serialize() {
-    return { x: +this.pos.x.toFixed(2), z: +this.pos.z.toFixed(2), yaw: +this.yaw.toFixed(3), state: this.state, frozen: this.frozen, speed: +this.speedFactor.toFixed(2), detection: +this.detection.toFixed(2) };
+    return { x: +this.pos.x.toFixed(2), z: +this.pos.z.toFixed(2), yaw: +this.yaw.toFixed(3), state: this.state, frozen: this.frozen, speed: +this.speedFactor.toFixed(2), detection: +this.detection.toFixed(2), silent: this.silent };
   }
   applyState(s) {
     this.pos.x = s.x; this.pos.z = s.z; this.yaw = s.yaw;
-    this.state = s.state; this.frozen = s.frozen; this.speedFactor = s.speed; this.detection = s.detection || 0;
+    this.state = s.state; this.frozen = s.frozen; this.speedFactor = s.speed; this.detection = s.detection || 0; this.silent = !!s.silent;
   }
 }

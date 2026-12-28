@@ -19,7 +19,7 @@ export class RoomManager {
     const code = this.makeCode();
     const room = {
       code, isPublic: !!isPublic, state: 'lobby', // lobby | playing
-      settings: { map: 'hospital', monster: 'shadow' },
+      settings: { map: 'hospital', monster: 'shadow', difficulty: 'normal', mode: 'classic' },
       hostId: null, players: new Map(), seed: null,
       lastHostState: null, createdAt: Date.now(),
     };

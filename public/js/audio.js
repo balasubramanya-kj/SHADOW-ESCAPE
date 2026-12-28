@@ -73,6 +73,12 @@ export class AudioEngine {
     this.noise({ dur: 2.4, freq: 120, q: 0.6, gain: 0.4, type: 'lowpass' });
     this.noise({ dur: 0.4, freq: 2000, q: 1, gain: 0.1, type: 'highpass' });
   }
+  bottleBreak(pan=0){ this.noise({dur:.35,freq:3200,q:2,gain:.22,pan,type:'highpass'}); this.noise({dur:.5,freq:1800,q:6,gain:.12,pan,sweepTo:700}); }
+  barricade(){ this.noise({dur:.18,freq:220,q:1,gain:.25,type:'lowpass'}); this.tone({freq:95,dur:.2,gain:.18,type:'triangle',sweepTo:60}); }
+  shake(){ this.noise({dur:.12,freq:2400,q:5,gain:.08,type:'highpass'}); }
+  radioStatic(dur=.5){ this.noise({dur,freq:1600,q:.7,gain:.09,type:'bandpass'}); this.tone({freq:1180,dur:.09,gain:.06,type:'square'}); }
+  emote(kind=0){ const base=[660,523,784,440][kind%4]; this.tone({freq:base,dur:.16,gain:.1,type:'triangle'}); this.tone({freq:base*1.335,dur:.22,gain:.1,type:'triangle',delay:.14}); }
+  splash(){ this.noise({dur:.4,freq:700,q:1,gain:.12,sweepTo:300}); }
   sting(win) {
     const notes = win ? [523, 659, 784, 1046] : [392, 370, 349, 311];
     notes.forEach((n, i) => this.tone({ freq: n, dur: 0.7, gain: 0.14, delay: i * 0.16, type: 'triangle' }));

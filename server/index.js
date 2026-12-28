@@ -1,4 +1,4 @@
-// SHADOW ESCAPE V2.0 server — Express static + Socket.IO multiplayer.
+// SHADOW ESCAPE V2.1 server — Express static + Socket.IO multiplayer.
 // Host-authoritative gameplay: the room host runs monster AI + objectives and
 // broadcasts state; the server validates room rules and relays transforms.
 import express from 'express';
@@ -11,7 +11,7 @@ import { persistence } from './persistence.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-export const VERSION = '2.0.0';
+export const VERSION = '2.1.0';
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
@@ -95,6 +95,8 @@ io.on('connection', (socket) => {
     if (!room || !player || room.hostId !== player.id || room.state !== 'lobby') return;
     if (s.map) room.settings.map = String(s.map).slice(0, 24);
     if (s.monster) room.settings.monster = String(s.monster).slice(0, 24);
+    if (s.difficulty && ['easy','normal','hard','nightmare'].includes(s.difficulty)) room.settings.difficulty = s.difficulty;
+    if (s.mode) room.settings.mode = String(s.mode).slice(0, 32);
     sendRoom();
   });
 
@@ -128,6 +130,11 @@ io.on('connection', (socket) => {
       crouch: !!s.crouch, hidden: !!s.hidden, downed: !!s.downed, escaped: !!s.escaped,
       dead: !!s.dead, flashlight: !!s.flashlight, moving: !!s.moving, running: !!s.running,
       health: clampNum(s.health, 0, 100),
+      noise: clampNum(s.noise, 0, 1), hideSpotId: s.hideSpotId ? String(s.hideSpotId).slice(0, 32) : null,
+      sanity: clampNum(s.sanity ?? 100, 0, 100), injury: clampNum(s.injury, 0, 100),
+      spectator: !!s.spectator, infected: !!s.infected,
+      emote: clampNum(s.emote, 0, 9), emoteAt: clampNum(s.emoteAt, 0, 1e15),
+      look: s.look && typeof s.look === 'object' ? { survivor: String(s.look.survivor||'default').slice(0,24), hair: String(s.look.hair||'cap').slice(0,24), backpack: String(s.look.backpack||'none').slice(0,24), torch: String(s.look.torch||'classic').slice(0,24) } : null,
     };
     socket.to(room.code).emit('playerState', { id: player.id, ...player.state });
   });
@@ -143,7 +150,7 @@ io.on('connection', (socket) => {
   // Relayed to the whole room; the host arbitrates objective-changing ones.
   socket.on('action', (a = {}) => {
     if (!room || !player) return;
-    const allowed = ['pickup', 'door', 'puzzleSolved', 'revive', 'monsterHit', 'escape', 'downed', 'fakeSound', 'note'];
+    const allowed = ['pickup','pickupDenied','door','puzzleSolved','revive','monsterHit','escape','downed','fakeSound','note','noise','barricade','push','ping','radio','emote','vote','sabotage','cure','rescue','signal','task','infect','traitorReveal'];
     if (!allowed.includes(a.type)) return;
     socket.to(room.code).emit('action', { ...a, from: player.id, fromName: player.name });
   });

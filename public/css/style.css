@@ -142,6 +142,11 @@ input:focus, select:focus { border-color: var(--accent); }
 .fill.health { background: linear-gradient(90deg, #c92a3e, #ff6a7a); }
 .fill.stamina { background: linear-gradient(90deg, #d8a41c, #ffd34d); }
 .fill.battery { background: linear-gradient(90deg, #2e9e5b, #2eff8a); }
+.fill.sanity { background: linear-gradient(90deg, #6a4ae2, #b49aff); }
+.fill.noise { background: linear-gradient(90deg, #3b82e2, #9ad0ff); }
+#hud-inventory { font-size: 13px; font-weight: 800; background: rgba(5,6,10,.55); border: 1px solid rgba(255,255,255,.14); border-radius: 10px; padding: 5px 9px; }
+#hud-injury { font-weight: 800; color: #ff9a9a; }
+.diff-btn.active { border-color: var(--accent); color: var(--gold); }
 #hud-medkits { font-weight: 800; }
 #hud-fps { position: absolute; right: max(12px, env(safe-area-inset-right)); top: max(52px, env(safe-area-inset-top));
   color: #8fe8a8; font-weight: 800; font-size: 13px; text-shadow: 0 1px 4px #000; }

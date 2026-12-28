@@ -8,7 +8,7 @@ const check = (name, cond) => { if (cond) { passed++; console.log('  ✔', name)
 function stubWorld(walls = []) {
   return {
     bounds: { W: 64, D: 48 },
-    colliders: walls, wallColliders: walls, vents: [{ x: -20, z: -20 }, { x: 20, z: 20 }],
+    colliders: walls, wallColliders: walls, hideSpots: [], escapePos:{x:28,z:-20}, puzzlePos:{x:28,z:20}, vents: [{ x: -20, z: -20 }, { x: 20, z: 20 }],
     collide(pos, r) {
       pos.x = Math.max(-31, Math.min(31, pos.x)); pos.z = Math.max(-23, Math.min(23, pos.z));
       for (const c of walls) {
@@ -96,6 +96,40 @@ console.log('== Monster AI ==');
   const ai2 = new MonsterAI(def('phantom'), stubWorld());
   ai2.applyState(s);
   check('monster state serialize/apply round-trip', ai2.pos.x === 3 && ai2.pos.z === -4 && ai2.state === 'search');
+}
+// Stage 1: noise hearing, difficulty, hiding memory, ambush
+{
+  const wall=[{minX:1.8,maxX:2.2,minZ:-10,maxZ:10}];
+  const ai=new MonsterAI(def('shadow'),stubWorld(wall)); ai.pos={x:0,z:0};
+  check('loud noise heard through wall', ai.detectionOf(player(12,0,{noise:1,moving:true}))>0.2);
+  check('quiet crouch not heard through wall', ai.detectionOf(player(12,0,{noise:0.1,crouch:true,moving:true}))===0);
+  check('hearNoise triggers investigation', ai.hearNoise(10,5,1) && ai.state==='investigate');
+}
+{
+  const easy=new MonsterAI(def('shadow'),stubWorld(),{difficulty:'easy'});
+  const night=new MonsterAI(def('shadow'),stubWorld(),{difficulty:'nightmare'});
+  check('nightmare senses/speed > easy', night.senseMul>easy.senseMul && night.speedMul>easy.speedMul);
+  check('personality loaded', !!night.personality.label);
+}
+{
+  const ai=new MonsterAI(def('shadow'),stubWorld()); ai.pos={x:0,z:0};
+  ai.update(0.05,[player(6,0,{flashlight:true,hideSpotId:'locker0'})]); // seen
+  ai.update(0.05,[player(6,0,{hidden:true,hideSpotId:'locker0'})]); // slips in
+  check('seen hiding -> checks spot + memory', ai.checkingHide?.id==='locker0' && ai.memory.hideSpots.get('locker0')?.count>=1);
+  let attacked=null;
+  for(let i=0;i<400 && !attacked;i++) attacked=ai.update(0.05,[player(6,0,{hidden:true,hideSpotId:'locker0'})]);
+  check('monster pulls seen hider out (attack)', attacked?.id==='p1');
+}
+{
+  const w=stubWorld(); w.escapePos={x:20,z:20}; w.puzzlePos={x:-20,z:20}; w.hideSpots=[];
+  const ai=new MonsterAI(def('phantom'),w,{difficulty:'nightmare'}); ai.pos={x:0,z:0}; ai.ambushTimer=0.01;
+  ai.update(0.05,[player(-25,-20)]);
+  check('ambush state sets near objective', ai.state==='ambush' || ai.events.some(e=>e.type==='ambushSet'));
+}
+{
+  const ai=new MonsterAI(def('shadow'),stubWorld(),{blind:true}); ai.pos={x:0,z:0};
+  check('blind monster ignores silent visible player', ai.detectionOf(player(3,0,{noise:0.02,flashlight:true}))===0);
+  check('blind monster hears loud player', ai.detectionOf(player(10,0,{noise:1,moving:true,running:true}))>0.3);
 }
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
