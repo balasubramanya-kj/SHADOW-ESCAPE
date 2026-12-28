@@ -1,0 +1,268 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>SHADOW ESCAPE V2.0 — Multiplayer Survival Horror</title>
+<meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
+<meta name="theme-color" content="#07080d">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/icon.svg">
+<link rel="stylesheet" href="css/style.css?v=2.0.0">
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+<script src="/socket.io/socket.io.js"></script>
+</head>
+<body>
+<div id="bg-fog"></div>
+
+<!-- ============ MAIN MENU ============ -->
+<section id="screen-menu" class="screen active">
+  <div class="menu-wrap">
+    <div class="logo-eye">👁️</div>
+    <h1 class="game-title">SHADOW<br>ESCAPE</h1>
+    <p class="tagline">Find the keys. Solve the puzzle. <span>Don't let it find you.</span></p>
+    <div class="name-row">
+      <label for="player-name">Survivor name</label>
+      <input id="player-name" maxlength="16" placeholder="Your name" autocomplete="off">
+      <span id="menu-level" class="level-chip">Lv 1</span>
+    </div>
+    <nav class="menu-btns">
+      <button class="mbtn primary" id="btn-play">▶&nbsp; PLAY</button>
+      <button class="mbtn" id="btn-multiplayer">🌐&nbsp; MULTIPLAYER</button>
+      <button class="mbtn" id="btn-create-room">➕&nbsp; CREATE ROOM</button>
+      <button class="mbtn" id="btn-join-room">🔑&nbsp; JOIN ROOM</button>
+      <button class="mbtn" id="btn-characters">🧍&nbsp; CHARACTERS</button>
+      <button class="mbtn" id="btn-inventory">🎒&nbsp; INVENTORY</button>
+      <button class="mbtn" id="btn-leaderboard">🏆&nbsp; LEADERBOARD</button>
+      <button class="mbtn" id="btn-settings">⚙️&nbsp; SETTINGS</button>
+      <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
+      <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
+    </nav>
+    <p class="version-line">SHADOW ESCAPE <b>v2.0.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+  </div>
+</section>
+
+<!-- ============ PLAY SETUP (solo / quick) ============ -->
+<section id="screen-setup" class="screen">
+  <div class="panel wide">
+    <h2 id="setup-title">Choose Your Nightmare</h2>
+    <h3>Map</h3>
+    <div id="map-grid" class="card-grid"></div>
+    <h3>Monster</h3>
+    <div id="monster-grid" class="card-grid"></div>
+    <div class="row-btns">
+      <button class="mbtn" data-back>← Back</button>
+      <button class="mbtn" id="btn-random">🎲 Random</button>
+      <button class="mbtn primary" id="btn-start-solo">▶ Start Solo</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ MULTIPLAYER HUB ============ -->
+<section id="screen-multi" class="screen">
+  <div class="panel">
+    <h2>Multiplayer</h2>
+    <p class="hint">Real-time co-op for 1–6 players. Create a private room and share the code, join with a code, or get matched instantly.</p>
+    <button class="mbtn primary" id="btn-quick-join">⚡ Quick Match</button>
+    <button class="mbtn" id="btn-create-private">🔒 Create Private Room</button>
+    <button class="mbtn" id="btn-create-public">🌐 Create Public Room</button>
+    <div class="join-row">
+      <input id="join-code" maxlength="5" placeholder="ROOM CODE" autocomplete="off" style="text-transform:uppercase">
+      <button class="mbtn" id="btn-join-code">Join</button>
+    </div>
+    <p class="hint" id="multi-status"></p>
+    <button class="mbtn small" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ LOBBY ============ -->
+<section id="screen-lobby" class="screen">
+  <div class="panel wide">
+    <h2>Lobby <span id="lobby-code" class="code-chip">-----</span></h2>
+    <p class="hint">Share this code with friends. <button class="link-btn" id="btn-copy-code">Copy invite link</button></p>
+    <div id="lobby-players" class="player-list"></div>
+    <div class="lobby-settings">
+      <label>Map <select id="lobby-map"></select></label>
+      <label>Monster <select id="lobby-monster"></select></label>
+      <label>Your role
+        <select id="lobby-role">
+          <option value="survivor">🧍 Survivor (co-op vs AI)</option>
+          <option value="monster">👹 Play as the Monster</option>
+        </select>
+      </label>
+    </div>
+    <p class="hint" id="lobby-hint"></p>
+    <div class="chat-box">
+      <div id="chat-messages" class="chat-messages"></div>
+      <div class="join-row">
+        <input id="chat-input" maxlength="200" placeholder="Message your team…" autocomplete="off">
+        <button class="mbtn small" id="btn-chat-send">Send</button>
+      </div>
+    </div>
+    <div class="row-btns">
+      <button class="mbtn" id="btn-leave-lobby">← Leave</button>
+      <button class="mbtn" id="btn-voice">🎙️ Enable Voice (opt-in)</button>
+      <button class="mbtn" id="btn-ready">✔ Ready</button>
+      <button class="mbtn primary hidden" id="btn-start-match">▶ Start Match</button>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CHARACTERS ============ -->
+<section id="screen-characters" class="screen">
+  <div class="panel wide">
+    <h2>Characters</h2>
+    <p class="hint" id="characters-hint"></p>
+    <div id="outfit-grid" class="card-grid"></div>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ INVENTORY / PROFILE ============ -->
+<section id="screen-inventory" class="screen">
+  <div class="panel wide">
+    <h2>Inventory &amp; Profile</h2>
+    <div id="profile-stats" class="stat-grid"></div>
+    <h3>Achievements</h3>
+    <div id="achievement-list" class="achievement-list"></div>
+    <p class="hint">Progression is saved on this device (localStorage). In-match items — keys, batteries, medkits — are found inside each map.</p>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ LEADERBOARD ============ -->
+<section id="screen-leaderboard" class="screen">
+  <div class="panel wide">
+    <h2>Leaderboard</h2>
+    <h3 id="lb-server-title">Live server session</h3>
+    <div id="lb-server" class="lb-list"></div>
+    <h3>Your matches (this device)</h3>
+    <div id="lb-local" class="lb-list"></div>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ SETTINGS ============ -->
+<section id="screen-settings" class="screen">
+  <div class="panel">
+    <h2>Settings</h2>
+    <label class="set-row">Graphics quality
+      <select id="set-quality">
+        <option value="low">Low (fastest)</option>
+        <option value="medium">Medium</option>
+        <option value="high">High (shadows)</option>
+        <option value="ultra">Ultra</option>
+      </select>
+    </label>
+    <label class="set-row">Volume <input type="range" id="set-volume" min="0" max="1" step="0.05"></label>
+    <label class="set-row">Look sensitivity <input type="range" id="set-sensitivity" min="0.4" max="2" step="0.1"></label>
+    <label class="set-row check"><input type="checkbox" id="set-fps"> Show FPS meter</label>
+    <label class="set-row check"><input type="checkbox" id="set-invert"> Invert look Y</label>
+    <p class="hint">Quality applies to the next match. Dynamic resolution keeps frame rate playable on phones automatically.</p>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ HELP ============ -->
+<section id="screen-help" class="screen">
+  <div class="panel wide help">
+    <h2>How to Play</h2>
+    <p><b>Goal:</b> Find all keys/fuses → solve the puzzle terminal → escape through the green door before time runs out. The monster is hunting the whole time.</p>
+    <h3>PC controls</h3>
+    <p>WASD move · Mouse look (click game to lock) · <b>Shift</b> run · <b>C</b> crouch · <b>Space</b> jump · <b>F</b> flashlight · <b>E</b> interact / hold to revive · <b>H</b> use medkit · Esc pause</p>
+    <h3>Mobile controls</h3>
+    <p>Left joystick to move, drag right side to look. Buttons: USE, JUMP, CROUCH, RUN, LIGHT, HEAL. Landscape recommended.</p>
+    <h3>Survival tips</h3>
+    <ul>
+      <li>🔦 Flashlight reveals The Shadow but drains battery — grab batteries.</li>
+      <li>👣 The Stalker hears running. Crouch-walk past it.</li>
+      <li>👁️ The Watcher freezes while you look at it. Back away slowly.</li>
+      <li>🕷️ The Crawler is fast and uses vents. Keep moving.</li>
+      <li>👻 The Phantom fakes sounds. Trust your eyes, not your ears.</li>
+      <li>🗄️ Hide in lockers or under beds to break a chase.</li>
+      <li>❤️ Downed teammates can be revived — hold E next to them.</li>
+    </ul>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ GAME ============ -->
+<section id="screen-game" class="screen game-screen">
+  <div id="game-container"></div>
+  <div id="vignette"></div>
+  <div id="damage-flash"></div>
+  <div id="hud" class="hidden">
+    <div id="hud-top">
+      <div id="hud-objective"></div>
+      <div id="hud-timer">7:00</div>
+      <div id="hud-keys"></div>
+    </div>
+    <div id="hud-crosshair">+</div>
+    <div id="hud-prompt"></div>
+    <div id="hud-danger">👁️</div>
+    <div id="hud-bars">
+      <div class="bar-row"><span>❤️</span><div class="bar"><div id="bar-health" class="fill health"></div></div></div>
+      <div class="bar-row"><span>⚡</span><div class="bar"><div id="bar-stamina" class="fill stamina"></div></div></div>
+      <div class="bar-row" id="row-battery"><span>🔦</span><div class="bar"><div id="bar-battery" class="fill battery"></div></div><span id="hud-medkits"></span></div>
+    </div>
+    <div id="hud-fps"></div>
+    <button id="btn-pause" class="hud-btn">⏸</button>
+    <div id="revive-wrap" class="hidden"><div id="revive-fill"></div></div>
+  </div>
+</section>
+
+<!-- ============ MODALS ============ -->
+<div id="modal-puzzle" class="modal hidden">
+  <div class="modal-card">
+    <h2 id="puzzle-title">Puzzle</h2>
+    <p id="puzzle-desc" class="hint"></p>
+    <div id="puzzle-body"></div>
+    <button class="mbtn small" id="btn-puzzle-close">Step away (monster still hunts!)</button>
+  </div>
+</div>
+
+<div id="modal-note" class="modal hidden">
+  <div class="modal-card note-card">
+    <h2>📄 Torn Note</h2>
+    <p class="note-text">"…the code… don't forget…<br><b id="note-code"></b><br>…it watches the office door…"</p>
+    <button class="mbtn primary" id="btn-note-close">Memorised</button>
+  </div>
+</div>
+
+<div id="modal-pause" class="modal hidden">
+  <div class="modal-card">
+    <h2>Paused</h2>
+    <button class="mbtn primary" id="btn-resume">▶ Resume</button>
+    <button class="mbtn" id="btn-pause-voice">🎙️ Enable Voice (opt-in)</button>
+    <button class="mbtn" id="btn-quit-match">🚪 Quit to Menu</button>
+    <p class="hint">In multiplayer the match keeps running while you are paused.</p>
+  </div>
+</div>
+
+<div id="modal-end" class="modal hidden">
+  <div class="modal-card">
+    <h2 id="end-title">You Escaped!</h2>
+    <p id="end-desc" class="hint"></p>
+    <div id="end-stats" class="stat-grid"></div>
+    <p id="end-unlocks" class="unlock-line"></p>
+    <div class="row-btns">
+      <button class="mbtn" id="btn-end-menu">Main Menu</button>
+      <button class="mbtn hidden" id="btn-end-lobby">Back to Lobby</button>
+      <button class="mbtn primary" id="btn-end-again">↻ Play Again</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="hidden"></div>
+<div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
+<div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
+
+<script type="module" src="js/main.js?v=2.0.0"></script>
+</body>
+</html>

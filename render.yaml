@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: shadow-escape-game
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      # Optional persistence (leave unset for in-memory mode):
+      # - key: MONGODB_URI
+      #   sync: false
+      # - key: REDIS_URL
+      #   sync: false

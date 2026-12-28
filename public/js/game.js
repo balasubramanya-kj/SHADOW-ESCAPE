@@ -1,0 +1,825 @@
+// SHADOW ESCAPE core gameplay: FPS controller, objectives, interactions,
+// host-authoritative monster/objectives, remote avatars, touch controls.
+import * as THREE from 'three';
+import { QUALITY, outfitById } from './data.js';
+import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB } from './world.js';
+import { MonsterAI } from './monster.js';
+import { audio } from './audio.js';
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+export class Game {
+  constructor(opts) {
+    Object.assign(this, opts);
+    // opts: container, map, monsterDef, seed, settings, outfit, isHost, myId,
+    // players[], net (or null solo), callbacks {onHUD,onToast,onPuzzle,onNote,onEnd,onPause}
+    this.destroyed = false;
+    this.quality = QUALITY[this.settings.quality] || QUALITY.medium;
+    this.monsterPlayer = this.players.find(p => p.role === 'monster') || null;
+    this.isMonster = this.monsterPlayer?.id === this.myId;
+    this.objectives = {
+      keysCollected: 0, keysNeeded: this.map.keys, puzzleSolved: false,
+      escapeUnlocked: false, takenItems: [], doors: {}, timer: this.map.time,
+      ended: false, endReason: '',
+    };
+    this.stats = { keys: 0, revives: 0, downs: 0, puzzle: false, escaped: false, survived: 0 };
+    this.remotes = new Map();
+    this.keys = {};
+    this.inputEnabled = true;
+    this.suppressPause = false;
+    this.touch = { joyX: 0, joyY: 0, run: false };
+    this.syncTimer = 0; this.hudTimer = 0; this.audioTimer = 0; this.thunderTimer = 8;
+    this.fpsFrames = 0; this.fpsTime = 0; this.fps = 60; this.dynScale = 1;
+    this.abort = new AbortController();
+  }
+
+  start() {
+    const { container, map, settings } = this;
+    this.renderer = new THREE.WebGLRenderer({ antialias: this.quality.pixelRatio > 1, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatio));
+    this.renderer.setSize(container.clientWidth, container.clientHeight);
+    this.renderer.shadowMap.enabled = this.quality.shadows;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.15;
+    container.appendChild(this.renderer.domElement);
+    this.canvas = this.renderer.domElement;
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(74, container.clientWidth / container.clientHeight, 0.1, 220);
+    this.world = buildWorld(this.scene, map, this.seed, this.quality);
+
+    // Local player
+    const spawnOffset = this.players.findIndex(p => p.id === this.myId) * 1.6;
+    this.player = {
+      id: this.myId, x: this.isMonster ? map.size[0] / 2 - 6 : this.world.spawn.x + spawnOffset,
+      z: this.isMonster ? -map.size[1] / 2 + 6 : this.world.spawn.z,
+      y: 0, vy: 0, yaw: this.isMonster ? Math.PI * 0.75 : -Math.PI / 4, pitch: 0,
+      health: 100, stamina: 100, battery: 100, flashlight: !this.isMonster,
+      crouch: false, hidden: false, hideSpot: null, downed: false, dead: false, escaped: false,
+      bleed: 60, selfReviveUsed: false, medkits: 0, moving: false, running: false,
+      lastDamageAt: -99, attackCooldown: 0, reviveProgress: 0, stepAcc: 0,
+    };
+    if (this.isMonster) this.player.flashlight = false;
+
+    // Flashlight
+    this.torch = new THREE.SpotLight(0xfff0d0, 60, 30, 0.62, 0.45, 1.4);
+    this.torch.castShadow = this.quality.shadows;
+    if (this.torch.shadow) { this.torch.shadow.mapSize.set(1024, 1024); this.torch.shadow.bias = -0.002; }
+    this.scene.add(this.torch); this.scene.add(this.torch.target);
+    this.fillLight = new THREE.PointLight(0xbfd4ff, 1.6, 7, 1.8);
+    this.scene.add(this.fillLight);
+
+    // Monster
+    this.monsterAI = new MonsterAI(this.monsterDef, this.world);
+    this.monsterMesh = buildMonsterMesh(this.monsterDef);
+    this.scene.add(this.monsterMesh);
+    if (this.isMonster) this.monsterMesh.visible = false;
+    tryLoadGLB('models/monster.glb').then(glb => {
+      if (glb && !this.destroyed) { this.monsterMesh.clear(); this.monsterMesh.add(glb); }
+    });
+
+    // Remote avatars
+    for (const p of this.players) {
+      if (p.id === this.myId) continue;
+      const mesh = buildSurvivor(outfitById(p.outfit).color);
+      mesh.position.set(this.world.spawn.x, 0, this.world.spawn.z);
+      const label = this.makeNameSprite(p.name);
+      label.position.y = 2.25; mesh.add(label);
+      this.scene.add(mesh);
+      this.remotes.set(p.id, {
+        ...p, mesh, x: this.world.spawn.x, z: this.world.spawn.z, y: 0, yaw: 0,
+        tx: this.world.spawn.x, tz: this.world.spawn.z, ty: 0, tyaw: 0,
+        crouch: false, hidden: false, downed: false, dead: false, escaped: false,
+        flashlight: true, moving: false, running: false, health: 100, animT: Math.random() * 10,
+      });
+    }
+
+    if (this.initialHostState) this.applyHostState(this.initialHostState);
+    if (this.initialPlayerStates) for (const s of this.initialPlayerStates) this.handlePlayerState(s);
+
+    this.bindInput();
+    this.buildTouchControls();
+    audio.init(); audio.setVolume(settings.volume);
+    audio.startAmbience(map.weather === 'rain');
+    this.clock = new THREE.Clock();
+    this.elapsed = 0;
+    this.toast(this.isMonster
+      ? `You are ${this.monsterDef.name}. Stop the survivors escaping.`
+      : `Find ${this.objectives.keysNeeded} ${map.puzzle === 'sequence' ? 'fuses' : 'keys'}, solve the ${map.puzzleName}, then escape.`);
+    this.loop();
+  }
+
+  makeNameSprite(name) {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 56;
+    const g = c.getContext('2d');
+    g.font = 'bold 30px system-ui, sans-serif'; g.textAlign = 'center';
+    g.shadowColor = 'black'; g.shadowBlur = 6; g.fillStyle = '#fff';
+    g.fillText(name, 128, 38);
+    const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(c), transparent: true, depthTest: false }));
+    spr.scale.set(1.7, 0.37, 1);
+    return spr;
+  }
+
+  toast(msg) { this.callbacks.onToast?.(msg); }
+
+  bindInput() {
+    const sig = { signal: this.abort.signal };
+    const isTouch = 'ontouchstart' in window;
+    if (!isTouch) {
+      this.canvas.addEventListener('click', () => {
+        if (this.inputEnabled && document.pointerLockElement !== this.canvas) this.canvas.requestPointerLock?.();
+      }, sig);
+    }
+    document.addEventListener('pointerlockchange', () => {
+      if (!document.pointerLockElement && !this.destroyed && !this.suppressPause && this.inputEnabled && !isTouch && this.elapsed > 1 && !this.objectives.ended) {
+        this.callbacks.onPause?.();
+      }
+      this.suppressPause = false;
+    }, sig);
+    document.addEventListener('mousemove', e => {
+      if (document.pointerLockElement !== this.canvas || !this.inputEnabled) return;
+      const s = 0.0021 * this.settings.sensitivity;
+      this.player.yaw -= e.movementX * s;
+      this.player.pitch = clamp(this.player.pitch - e.movementY * s * (this.settings.invertY ? -1 : 1), -1.35, 1.35);
+    }, sig);
+    document.addEventListener('keydown', e => {
+      this.keys[e.code] = true;
+      if (!this.inputEnabled) return;
+      if (e.code === 'KeyF') this.toggleFlashlight();
+      if (e.code === 'KeyE') this.pressInteract();
+      if (e.code === 'KeyH' || e.code === 'KeyQ') this.useMedkit();
+      if (e.code === 'Space') { this.pressJump(); e.preventDefault(); }
+    }, sig);
+    document.addEventListener('keyup', e => { this.keys[e.code] = false; }, sig);
+    window.addEventListener('resize', () => this.resize(), sig);
+  }
+  resize() {
+    if (!this.renderer) return;
+    const w = this.container.clientWidth, h = this.container.clientHeight;
+    this.camera.aspect = w / h; this.camera.updateProjectionMatrix();
+    this.renderer.setSize(w, h);
+  }
+  lockPointer() { if (!('ontouchstart' in window)) this.canvas?.requestPointerLock?.(); }
+  unlockPointer() { if (document.pointerLockElement) { this.suppressPause = true; document.exitPointerLock?.(); } }
+
+  buildTouchControls() {
+    if (!('ontouchstart' in window)) return;
+    const sig = { signal: this.abort.signal };
+    const wrap = document.createElement('div');
+    wrap.className = 'touch-controls';
+    wrap.innerHTML = `
+      <div class="joystick" id="tc-joy"><div class="joy-knob" id="tc-knob"></div></div>
+      <div class="touch-btns">
+        <button data-act="use" class="tbtn big">USE</button>
+        <button data-act="jump" class="tbtn">JUMP</button>
+        <button data-act="crouch" class="tbtn">CROUCH</button>
+        <button data-act="run" class="tbtn">RUN</button>
+        <button data-act="light" class="tbtn">LIGHT</button>
+        <button data-act="heal" class="tbtn">HEAL</button>
+      </div>`;
+    this.container.appendChild(wrap);
+    this.touchWrap = wrap;
+    const joy = wrap.querySelector('#tc-joy'), knob = wrap.querySelector('#tc-knob');
+    let joyId = null, lookId = null, lookLast = null;
+    const joyCenter = () => { const r = joy.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2, r: r.width / 2 }; };
+    this.container.addEventListener('touchstart', e => {
+      for (const t of e.changedTouches) {
+        const jr = joy.getBoundingClientRect();
+        if (t.clientX >= jr.left - 20 && t.clientX <= jr.right + 20 && t.clientY >= jr.top - 20 && t.clientY <= jr.bottom + 20 && joyId === null) joyId = t.identifier;
+        else if (lookId === null && t.clientX > window.innerWidth * 0.35 && !(t.target.closest && t.target.closest('.touch-btns'))) { lookId = t.identifier; lookLast = { x: t.clientX, y: t.clientY }; }
+      }
+    }, { ...sig, passive: true });
+    this.container.addEventListener('touchmove', e => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joyId) {
+          const c = joyCenter();
+          let dx = (t.clientX - c.x) / c.r, dy = (t.clientY - c.y) / c.r;
+          const len = Math.hypot(dx, dy);
+          if (len > 1) { dx /= len; dy /= len; }
+          this.touch.joyX = dx; this.touch.joyY = dy;
+          knob.style.transform = `translate(${dx * 34}px, ${dy * 34}px)`;
+        } else if (t.identifier === lookId && lookLast && this.inputEnabled) {
+          const s = 0.0042 * this.settings.sensitivity;
+          this.player.yaw -= (t.clientX - lookLast.x) * s;
+          this.player.pitch = clamp(this.player.pitch - (t.clientY - lookLast.y) * s * (this.settings.invertY ? -1 : 1), -1.35, 1.35);
+          lookLast = { x: t.clientX, y: t.clientY };
+        }
+      }
+      if (this.inputEnabled) e.preventDefault();
+    }, { ...sig, passive: false });
+    const endTouch = e => {
+      for (const t of e.changedTouches) {
+        if (t.identifier === joyId) { joyId = null; this.touch.joyX = 0; this.touch.joyY = 0; knob.style.transform = ''; }
+        if (t.identifier === lookId) { lookId = null; lookLast = null; }
+      }
+    };
+    this.container.addEventListener('touchend', endTouch, sig);
+    this.container.addEventListener('touchcancel', endTouch, sig);
+    wrap.querySelectorAll('.tbtn').forEach(btn => {
+      btn.addEventListener('touchstart', e => {
+        e.preventDefault(); e.stopPropagation();
+        const act = btn.dataset.act;
+        if (act === 'use') { this.touchUseHeld = true; this.pressInteract(); }
+        else if (act === 'jump') this.pressJump();
+        else if (act === 'light') this.toggleFlashlight();
+        else if (act === 'heal') this.useMedkit();
+        else if (act === 'crouch') { this.touch.crouch = !this.touch.crouch; btn.classList.toggle('active', this.touch.crouch); }
+        else if (act === 'run') { this.touch.run = !this.touch.run; btn.classList.toggle('active', this.touch.run); }
+      }, { ...sig, passive: false });
+      btn.addEventListener('touchend', () => { if (btn.dataset.act === 'use') this.touchUseHeld = false; }, sig);
+    });
+  }
+
+  toggleFlashlight() {
+    if (this.isMonster || this.player.dead || this.player.escaped) return;
+    if (!this.player.flashlight && this.player.battery <= 0) { this.toast('Flashlight battery is dead. Find a battery.'); audio.locked(); return; }
+    this.player.flashlight = !this.player.flashlight;
+    audio.beep(this.player.flashlight);
+  }
+  pressJump() {
+    const p = this.player;
+    if (p.y <= 0 && !p.crouch && !p.hidden && !p.downed && !p.dead && !p.escaped && this.inputEnabled) p.vy = 4.6;
+  }
+  useMedkit() {
+    const p = this.player;
+    if (p.medkits > 0 && p.health < 100 && !p.downed && !p.dead) {
+      p.medkits--; p.health = Math.min(100, p.health + 55);
+      audio.pickup(); this.toast('Medkit used. Health restored.');
+    } else if (p.medkits <= 0) this.toast('No medkits. Find one in the map.');
+  }
+
+  nearestInteractable() {
+    const p = this.player;
+    if (p.dead || p.escaped) return null;
+    if (p.hidden) return { type: 'unhide', label: 'Leave Hiding Spot', x: p.x, z: p.z };
+    if (this.isMonster) {
+      for (const r of this.remotes.values()) {
+        if (r.role !== 'monster' && !r.downed && !r.dead && !r.escaped && !r.hidden && Math.hypot(r.x - p.x, r.z - p.z) < 2.2) {
+          return { type: 'attack', label: 'Attack ' + r.name, target: r, x: r.x, z: r.z };
+        }
+      }
+      let bestDoor = null, bestD = 1e9;
+      for (const it of this.world.interactables) {
+        if (it.type !== 'door') continue;
+        const d = Math.hypot(it.x - p.x, it.z - p.z);
+        if (d < it.radius && d < bestD) { bestDoor = it; bestD = d; }
+      }
+      return bestDoor;
+    }
+    if (p.downed) return null;
+    // revive teammate
+    for (const r of this.remotes.values()) {
+      if (r.downed && !r.dead && Math.hypot(r.x - p.x, r.z - p.z) < 2.6) {
+        return { type: 'revive', label: 'Hold E to Revive ' + r.name, target: r, x: r.x, z: r.z };
+      }
+    }
+    let best = null, bestD = 1e9;
+    for (const it of this.world.interactables) {
+      if (it.taken) continue;
+      const d = Math.hypot(it.x - p.x, it.z - p.z);
+      if (d < it.radius && d < bestD) { best = it; bestD = d; }
+    }
+    return best;
+  }
+
+  pressInteract() {
+    if (!this.inputEnabled || this.objectives.ended) return;
+    const it = this.nearestInteractable();
+    if (!it) return;
+    const p = this.player;
+    switch (it.type) {
+      case 'unhide': {
+        p.hidden = false;
+        if (p.hideSpot) { p.x = p.hideSpot.x; p.z = p.hideSpot.z; }
+        p.hideSpot = null; audio.door(true);
+        break;
+      }
+      case 'attack': {
+        if (p.attackCooldown > 0) return;
+        p.attackCooldown = 1.6;
+        audio.growl(2, 0); audio.jumpScare();
+        this.net?.emit('action', { type: 'monsterHit', targetId: it.target.id });
+        this.stats.downs++;
+        break;
+      }
+      case 'hide': {
+        p.hidden = true; p.hideSpot = it.hide;
+        if (it.hide.type === 'locker') { p.x = it.hide.hideX; p.z = it.hide.hideZ; }
+        else { p.x = it.hide.x; p.z = it.hide.z; }
+        audio.door(false);
+        this.toast(it.hide.type === 'locker' ? 'Hidden in locker. Stay quiet…' : 'Hidden under the bed. Stay quiet…');
+        break;
+      }
+      case 'door': {
+        if (this.isHost) this.toggleDoor(it.door.id);
+        else this.net?.emit('action', { type: 'door', doorId: it.door.id });
+        break;
+      }
+      case 'key': case 'battery': case 'medkit': {
+        if (this.isHost) this.applyPickup(it.id, this.myId);
+        else this.net?.emit('action', { type: 'pickup', itemId: it.id });
+        break;
+      }
+      case 'note': {
+        this.unlockPointer(); this.inputEnabled = false;
+        this.callbacks.onNote?.(this.world.code, () => { this.inputEnabled = true; this.lockPointer(); });
+        break;
+      }
+      case 'puzzle': {
+        if (this.objectives.puzzleSolved) { this.toast('Puzzle solved. The escape door is unlocked!'); break; }
+        if (this.objectives.keysCollected < this.objectives.keysNeeded) {
+          this.toast(`Locked. Find ${this.objectives.keysNeeded - this.objectives.keysCollected} more ${this.map.puzzle === 'sequence' ? 'fuse(s)' : 'key(s)'} first.`);
+          audio.locked(); break;
+        }
+        this.unlockPointer(); this.inputEnabled = false;
+        this.callbacks.onPuzzle?.({
+          type: this.map.puzzle, name: this.map.puzzleName,
+          code: this.world.code, sequence: this.world.sequence, wireOrder: this.world.wireOrder,
+        }, (solved) => {
+          this.inputEnabled = true; this.lockPointer();
+          if (solved) {
+            this.stats.puzzle = true;
+            if (this.isHost) this.solvePuzzle();
+            else this.net?.emit('action', { type: 'puzzleSolved' });
+          }
+        });
+        break;
+      }
+      case 'escape': {
+        if (!this.objectives.escapeUnlocked) {
+          this.toast(this.objectives.puzzleSolved ? 'The door is unlocking…' : 'Escape door is locked. Solve the ' + this.map.puzzleName + ' first.');
+          audio.locked(); break;
+        }
+        this.escapeSelf();
+        break;
+      }
+      case 'revive': break; // hold-to-revive handled in update
+    }
+  }
+
+  toggleDoor(doorId) {
+    const door = this.world.doors.find(d => d.id === doorId);
+    if (!door) return;
+    door.target = door.target > 0.5 ? 0 : 1;
+    this.objectives.doors[doorId] = door.target;
+    audio.door(door.target > 0.5);
+    this.broadcastHostState();
+  }
+
+  applyPickup(itemId, pickerId) {
+    const item = this.world.itemMeshes.get(itemId);
+    if (!item || item.taken) return;
+    this.world.takeItem(itemId);
+    this.objectives.takenItems.push(itemId);
+    if (item.type === 'key') this.objectives.keysCollected++;
+    if (pickerId === this.myId) this.grantItem(item.type);
+    else this.net?.emit('action', { type: 'pickup', confirmed: true, itemId, itemType: item.type, to: pickerId });
+    this.broadcastHostState();
+  }
+  grantItem(type) {
+    if (type === 'key') { this.stats.keys++; this.toast(`${this.map.puzzle === 'sequence' ? 'Fuse' : 'Key'} collected (${this.objectives.keysCollected}/${this.objectives.keysNeeded})`); }
+    if (type === 'battery') { this.player.battery = Math.min(100, this.player.battery + 60); this.toast('Battery picked up. Flashlight recharged.'); }
+    if (type === 'medkit') { this.player.medkits++; this.toast('Medkit picked up. Press H to heal.'); }
+    audio.pickup();
+  }
+
+  solvePuzzle() {
+    if (this.objectives.puzzleSolved) return;
+    this.objectives.puzzleSolved = true;
+    this.objectives.escapeUnlocked = true;
+    this.world.setEscapeUnlocked(true);
+    audio.sting(true);
+    this.toast('⚡ Puzzle solved! The escape door is UNLOCKED. RUN!');
+    this.broadcastHostState();
+  }
+
+  escapeSelf() {
+    const p = this.player;
+    if (p.escaped) return;
+    p.escaped = true; this.stats.escaped = true;
+    audio.sting(true);
+    this.toast('🎉 You escaped! Waiting for your team…');
+    this.net?.emit('action', { type: 'escape' });
+    this.sendPlayerState();
+    if (!this.net || this.players.filter(pl => pl.role !== 'monster').length <= 1) this.endMatch('escaped');
+    else if (this.isHost) this.checkEndConditions();
+  }
+
+  takeDamage(amount) {
+    const p = this.player;
+    if (p.dead || p.escaped || p.downed || this.isMonster) return;
+    p.health -= amount;
+    p.lastDamageAt = this.elapsed;
+    audio.hurt(); audio.jumpScare();
+    this.callbacks.onDamage?.();
+    if (p.health <= 0) {
+      p.health = 0; p.downed = true; p.bleed = 60; p.hidden = false;
+      const solo = !this.net || this.players.filter(pl => pl.role !== 'monster').length <= 1;
+      if (solo && !p.selfReviveUsed) {
+        this.toast('You are down! Dragging yourself up… (one self-revive)');
+        setTimeout(() => {
+          if (!this.destroyed && p.downed && !p.dead) {
+            p.selfReviveUsed = true; p.downed = false; p.health = 45;
+            this.toast('You got back up. Find a medkit!');
+          }
+        }, 6000);
+      } else {
+        this.toast(solo ? 'You are down with no revive left…' : 'You are DOWN! A teammate must revive you.');
+        if (solo) setTimeout(() => { if (!this.destroyed && p.downed) { p.dead = true; this.endMatch('caught'); } }, 5000);
+      }
+      this.net?.emit('action', { type: 'downed' });
+      this.sendPlayerState();
+      if (this.isHost) this.checkEndConditions();
+    }
+  }
+
+  reviveSelf() {
+    const p = this.player;
+    if (!p.downed) return;
+    p.downed = false; p.health = 50; p.bleed = 60;
+    audio.pickup(); this.toast('A teammate revived you!');
+  }
+
+  // ---- Networking ----
+  sendPlayerState() {
+    if (!this.net) return;
+    const p = this.player;
+    this.net.emit('playerState', {
+      x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), yaw: +p.yaw.toFixed(3),
+      crouch: p.crouch, hidden: p.hidden, downed: p.downed, escaped: p.escaped, dead: p.dead,
+      flashlight: p.flashlight, moving: p.moving, running: p.running, health: Math.round(p.health),
+    });
+  }
+  broadcastHostState() {
+    if (!this.isHost || !this.net) return;
+    this.net.emit('hostState', {
+      monster: this.monsterPlayer ? null : this.monsterAI.serialize(),
+      objectives: { ...this.objectives },
+    });
+  }
+  handlePlayerState(s) {
+    const r = this.remotes.get(s.id);
+    if (!r) return;
+    Object.assign(r, { tx: s.x, tz: s.z, ty: s.y || 0, tyaw: s.yaw, crouch: s.crouch, hidden: s.hidden, downed: s.downed, escaped: s.escaped, dead: s.dead, flashlight: s.flashlight, moving: s.moving, running: s.running, health: s.health });
+    if (this.isHost) this.checkEndConditions();
+  }
+  applyHostState(s) {
+    if (!s) return;
+    if (s.monster && !this.monsterPlayer) this.monsterAI.applyState(s.monster);
+    if (s.objectives) {
+      const prevUnlocked = this.objectives.escapeUnlocked;
+      this.objectives = { ...this.objectives, ...s.objectives };
+      for (const id of this.objectives.takenItems || []) this.world.takeItem(id);
+      for (const [doorId, target] of Object.entries(this.objectives.doors || {})) {
+        const door = this.world.doors.find(d => d.id === doorId);
+        if (door) door.target = target;
+      }
+      this.world.setEscapeUnlocked(this.objectives.escapeUnlocked);
+      if (!prevUnlocked && this.objectives.escapeUnlocked) { audio.sting(true); this.toast('⚡ Escape door UNLOCKED! RUN!'); }
+      if (this.objectives.ended && !this.endFired) this.finishFromHost();
+    }
+  }
+  handleAction(a) {
+    if (!a || this.destroyed) return;
+    switch (a.type) {
+      case 'pickup':
+        if (a.confirmed) {
+          this.world.takeItem(a.itemId);
+          if (a.to === this.myId) this.grantItem(a.itemType);
+        } else if (this.isHost) this.applyPickup(a.itemId, a.from);
+        break;
+      case 'door':
+        if (this.isHost) this.toggleDoor(a.doorId);
+        else audio.door(true);
+        break;
+      case 'puzzleSolved':
+        if (this.isHost) this.solvePuzzle();
+        break;
+      case 'revive':
+        if (a.targetId === this.myId) this.reviveSelf();
+        break;
+      case 'monsterHit':
+        if (a.targetId === this.myId) this.takeDamage(40);
+        break;
+      case 'escape':
+        this.toast(`${a.fromName || 'A teammate'} escaped!`);
+        if (this.isHost) setTimeout(() => this.checkEndConditions(), 300);
+        break;
+      case 'downed':
+        this.toast(`${a.fromName || 'A teammate'} is DOWN! Revive them!`);
+        audio.growl(8, 0);
+        if (this.isHost) setTimeout(() => this.checkEndConditions(), 300);
+        break;
+      case 'fakeSound':
+        audio.whisper(Math.random() < 0.5 ? -0.9 : 0.9);
+        break;
+    }
+  }
+
+  survivorStates() {
+    const list = [];
+    if (!this.isMonster) list.push({ id: this.myId, escaped: this.player.escaped, dead: this.player.dead, downed: this.player.downed });
+    for (const r of this.remotes.values()) if (r.role !== 'monster') list.push(r);
+    return list;
+  }
+  checkEndConditions() {
+    if (!this.isHost || this.objectives.ended) return;
+    const surv = this.survivorStates();
+    if (!surv.length) return;
+    const active = surv.filter(s => !s.escaped && !s.dead && !s.downed);
+    const downed = surv.filter(s => s.downed && !s.dead);
+    if (active.length === 0 && downed.length === 0) {
+      this.endMatch(surv.some(s => s.escaped) ? 'escaped' : 'caught');
+    } else if (active.length === 0 && downed.length > 0 && !this.monsterPlayer) {
+      // everyone down with AI monster: no one can revive
+      this.endMatch(surv.some(s => s.escaped) ? 'escaped' : 'caught');
+    }
+  }
+  endMatch(reason) {
+    if (this.objectives.ended) return;
+    this.objectives.ended = true;
+    this.objectives.endReason = reason;
+    this.broadcastHostState();
+    this.finishFromHost();
+  }
+  finishFromHost() {
+    if (this.endFired) return;
+    this.endFired = true;
+    const reason = this.objectives.endReason || 'time';
+    const survived = Math.round(this.elapsed);
+    this.stats.survived = survived;
+    let xp = 0;
+    if (this.isMonster) {
+      const surv = this.survivorStates();
+      xp = 40 + this.stats.downs * 35 + (reason !== 'escaped' ? 80 : 0);
+    } else {
+      xp = 30 + this.stats.keys * 25 + this.stats.revives * 40 + (this.stats.puzzle ? 50 : 0) +
+        (this.stats.escaped ? 150 : 0) + Math.min(60, Math.floor(survived / 10));
+    }
+    audio.setTension(0);
+    audio.sting(this.isMonster ? reason !== 'escaped' : this.stats.escaped);
+    this.unlockPointer();
+    this.callbacks.onEnd?.({ reason, xp, stats: { ...this.stats }, escaped: this.stats.escaped, isMonster: this.isMonster });
+  }
+
+  objectiveText() {
+    const o = this.objectives;
+    if (this.isMonster) return 'Hunt the survivors before they escape!';
+    if (this.player.escaped) return 'You escaped! Waiting for your team…';
+    if (this.player.dead) return 'You were caught. Spectating…';
+    if (this.player.downed) return 'DOWN! Wait for a teammate to revive you.';
+    if (o.escapeUnlocked) return '🏃 ESCAPE! Reach the green door!';
+    if (o.keysCollected < o.keysNeeded) return `Find ${this.map.puzzle === 'sequence' ? 'fuses' : 'keys'}: ${o.keysCollected}/${o.keysNeeded}`;
+    return `Solve the ${this.map.puzzleName} (marked terminal)`;
+  }
+
+  updatePlayer(dt) {
+    const p = this.player;
+    p.attackCooldown = Math.max(0, p.attackCooldown - dt);
+    if (p.dead || p.escaped) { p.moving = false; return; }
+    const k = this.keys;
+    let ix = 0, iz = 0;
+    if (this.inputEnabled) {
+      if (k.KeyW || k.ArrowUp) iz -= 1;
+      if (k.KeyS || k.ArrowDown) iz += 1;
+      if (k.KeyA || k.ArrowLeft) ix -= 1;
+      if (k.KeyD || k.ArrowRight) ix += 1;
+      ix += this.touch.joyX; iz += this.touch.joyY;
+    }
+    const len = Math.hypot(ix, iz);
+    if (len > 1) { ix /= len; iz /= len; }
+    p.crouch = !p.downed && (!!k.KeyC || !!k.ControlLeft || !!this.touch.crouch);
+    const wantRun = (!!k.ShiftLeft || !!k.ShiftRight || this.touch.run) && !p.crouch && !p.hidden;
+    p.running = wantRun && len > 0.1 && p.stamina > 1 && !p.downed;
+    if (p.running) p.stamina = Math.max(0, p.stamina - dt * 22);
+    else p.stamina = Math.min(100, p.stamina + dt * (len > 0.1 ? 10 : 16));
+
+    let speed = p.downed ? 1.1 : p.crouch ? 2.2 : p.running ? (this.isMonster ? 6.4 : 6.8) : (this.isMonster ? 4.6 : 4.2);
+    if (p.hidden) speed = 0;
+    const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
+    // forward = (-sin, -cos), right = (cos, -sin)
+    const vx = (-sin * -iz + cos * ix) * speed;
+    const vz = (-cos * -iz + -sin * ix) * speed;
+    p.moving = len > 0.12 && !p.hidden;
+    if (p.moving) {
+      p.x += vx * dt; p.z += vz * dt;
+      const pos = { x: p.x, z: p.z };
+      this.world.collide(pos, 0.42);
+      p.x = pos.x; p.z = pos.z;
+      p.stepAcc += speed * dt;
+      const stride = p.running ? 3.1 : 2.3;
+      if (p.stepAcc > stride && p.y <= 0) { p.stepAcc = 0; audio.footstep(p.running, p.crouch); }
+    }
+    // jump / gravity
+    if (p.y > 0 || p.vy > 0) {
+      p.y += p.vy * dt; p.vy -= 12.5 * dt;
+      if (p.y <= 0) { p.y = 0; p.vy = 0; }
+    }
+    // flashlight battery
+    if (p.flashlight && !this.isMonster) {
+      p.battery = Math.max(0, p.battery - dt * (100 / 210));
+      if (p.battery <= 0) { p.flashlight = false; this.toast('Flashlight died! Find a battery.'); }
+    }
+    // slow health regen up to 50
+    if (!p.downed && p.health > 0 && p.health < 50 && this.elapsed - p.lastDamageAt > 12) {
+      p.health = Math.min(50, p.health + dt * 2.5);
+    }
+    // downed bleed-out (multiplayer)
+    if (p.downed && this.net && this.players.filter(pl => pl.role !== 'monster').length > 1) {
+      p.bleed -= dt;
+      if (p.bleed <= 0 && !p.dead) {
+        p.dead = true; p.downed = false;
+        this.toast('You bled out… spectating your team.');
+        this.sendPlayerState();
+        if (this.isHost) this.checkEndConditions();
+      }
+    }
+    // hold-to-revive
+    const it = this.nearestInteractable();
+    this.currentInteract = it;
+    if (it?.type === 'revive' && (k.KeyE || this.touchUseHeld)) {
+      p.reviveProgress += dt / 3;
+      if (p.reviveProgress >= 1) {
+        p.reviveProgress = 0; this.stats.revives++;
+        this.net?.emit('action', { type: 'revive', targetId: it.target.id });
+        this.toast('Teammate revived! +XP');
+        audio.pickup();
+      }
+    } else p.reviveProgress = Math.max(0, p.reviveProgress - dt * 2);
+  }
+
+  monsterPos() {
+    if (this.monsterPlayer) {
+      if (this.isMonster) return { x: this.player.x, z: this.player.z, yaw: this.player.yaw, state: 'chase', speed: this.player.moving ? 1 : 0 };
+      const r = this.remotes.get(this.monsterPlayer.id);
+      return r ? { x: r.x, z: r.z, yaw: r.yaw, state: 'chase', speed: r.moving ? 1 : 0 } : { x: 0, z: 0, yaw: 0, state: 'patrol', speed: 0 };
+    }
+    const s = this.monsterAI.serialize();
+    return { x: s.x, z: s.z, yaw: s.yaw, state: s.state, speed: s.speed, frozen: s.frozen, detection: s.detection };
+  }
+
+  updateMonster(dt) {
+    if (this.isHost && !this.monsterPlayer && !this.objectives.ended) {
+      const playersForAI = [];
+      if (!this.isMonster) playersForAI.push({ id: this.myId, ...this.player });
+      for (const r of this.remotes.values()) {
+        if (r.role !== 'monster') playersForAI.push({ id: r.id, x: r.x, z: r.z, yaw: r.yaw, crouch: r.crouch, hidden: r.hidden, running: r.running, moving: r.moving, flashlight: r.flashlight, downed: r.downed, dead: r.dead, escaped: r.escaped });
+      }
+      const victim = this.monsterAI.update(dt, playersForAI);
+      for (const door of this.world.doors) {
+        if (door.target < 0.5 && Math.hypot(door.x - this.monsterAI.pos.x, door.z - this.monsterAI.pos.z) < 1.9) {
+          door.target = 1; this.objectives.doors[door.id] = 1;
+          audio.door(true); this.toast('🚪 It opened a door…');
+          this.broadcastHostState();
+        }
+      }
+      for (const ev of this.monsterAI.events) {
+        if (ev.type === 'fakeSound') { audio.whisper(Math.random() < 0.5 ? -0.9 : 0.9); this.net?.emit('action', { type: 'fakeSound' }); }
+        if (ev.type === 'spotted' && ev.targetId === this.myId) audio.growl(6, 0);
+      }
+      if (victim) {
+        if (victim.id === this.myId) this.takeDamage(34);
+        else this.net?.emit('action', { type: 'monsterHit', targetId: victim.id });
+      }
+    }
+    const mp = this.monsterPos();
+    if (!this.isMonster) {
+      this.monsterMesh.position.set(mp.x, 0, mp.z);
+      this.monsterMesh.rotation.y = mp.yaw;
+      animateFigure(this.monsterMesh, this.elapsed, mp.speed || 0);
+      // Shadow visibility: revealed by flashlight beam / closeness
+      const p = this.player;
+      const dist = Math.hypot(mp.x - p.x, mp.z - p.z);
+      if (this.monsterDef.id === 'shadow') {
+        const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
+        const dot = dist > 0.1 ? (fx * (mp.x - p.x) + fz * (mp.z - p.z)) / dist : 0;
+        const revealed = (p.flashlight && dot > 0.82 && dist < 20) || dist < 3;
+        const target = revealed ? 1 : 0.06;
+        const mat = this.monsterMesh.userData.mat;
+        if (mat) { mat.transparent = true; mat.opacity += (target - mat.opacity) * Math.min(1, dt * 6); }
+      }
+      // audio: tension, heartbeat, breathing/growls
+      const danger = clamp(1 - dist / 26, 0, 1) * (mp.state === 'chase' ? 1 : 0.55);
+      audio.setTension(this.objectives.ended ? 0 : danger);
+      audio.heartbeat(mp.state === 'chase' ? clamp(1 - dist / 20, 0.15, 1) : danger * 0.5, dt);
+      this.audioTimer -= dt;
+      if (this.audioTimer <= 0) {
+        this.audioTimer = 2.6 + Math.random() * 2.4;
+        const pan = clamp(Math.sin(Math.atan2(mp.x - p.x, mp.z - p.z) + p.yaw), -1, 1) * -1;
+        if (mp.state === 'chase') audio.growl(dist, pan); else audio.breath(dist, pan);
+      }
+    }
+    return mp;
+  }
+
+  loop() {
+    if (this.destroyed) return;
+    requestAnimationFrame(() => this.loop());
+    const dt = Math.min(0.05, this.clock.getDelta());
+    this.elapsed += dt;
+    const p = this.player;
+
+    if (!this.objectives.ended) {
+      this.updatePlayer(dt);
+      if (this.isHost) {
+        this.objectives.timer -= dt;
+        if (this.objectives.timer <= 0) { this.objectives.timer = 0; this.endMatch('time'); }
+      }
+    }
+    const mp = this.updateMonster(dt);
+    this.world.update(dt, this.elapsed);
+
+    // camera
+    const eye = p.hidden ? (p.hideSpot?.type === 'bed' ? 0.45 : 1.45) : p.downed ? 0.55 : p.crouch ? 1.05 : 1.66;
+    const bob = p.moving && p.y <= 0 ? Math.sin(this.elapsed * (p.running ? 11 : 8)) * 0.035 : 0;
+    this.camera.position.set(p.x, eye + p.y + bob, p.z);
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.y = p.yaw;
+    this.camera.rotation.x = p.pitch;
+    this.camera.rotation.z = p.downed ? 0.35 : 0;
+    const targetFov = p.running ? 80 : 74;
+    if (Math.abs(this.camera.fov - targetFov) > 0.1) { this.camera.fov += (targetFov - this.camera.fov) * dt * 5; this.camera.updateProjectionMatrix(); }
+
+    // flashlight follows camera, flickers when battery low
+    const flick = p.battery < 18 && p.flashlight ? (Math.random() < 0.18 ? 0.25 : 1) : 1;
+    this.torch.intensity = p.flashlight && !p.dead && !p.escaped ? 60 * flick : 0;
+    this.torch.position.copy(this.camera.position);
+    const dir = new THREE.Vector3();
+    this.camera.getWorldDirection(dir);
+    this.torch.target.position.copy(this.camera.position).addScaledVector(dir, 12);
+    this.fillLight.position.copy(this.camera.position);
+    this.fillLight.intensity = this.isMonster ? 3.2 : 1.4;
+
+    // remotes interpolation + animation
+    for (const r of this.remotes.values()) {
+      const lerpK = Math.min(1, dt * 10);
+      r.x += (r.tx - r.x) * lerpK; r.z += (r.tz - r.z) * lerpK; r.y += ((r.ty || 0) - r.y) * lerpK;
+      let dy = r.tyaw - r.yaw;
+      while (dy > Math.PI) dy -= Math.PI * 2;
+      while (dy < -Math.PI) dy += Math.PI * 2;
+      r.yaw += dy * lerpK;
+      r.animT += dt * (r.moving ? (r.running ? 1.6 : 1) : 0.25);
+      r.mesh.position.set(r.x, r.y, r.z);
+      r.mesh.rotation.y = r.yaw;
+      r.mesh.visible = !r.hidden && !r.escaped && r.role !== 'monster';
+      if (r.mesh.userData.cone) r.mesh.userData.cone.visible = r.flashlight && !r.downed;
+      animateFigure(r.mesh, r.animT, r.moving ? (r.running ? 1.4 : 0.8) : 0, r.crouch, r.downed);
+    }
+
+    // weather audio
+    if (this.map.weather === 'rain' && !this.objectives.ended) {
+      this.thunderTimer -= dt;
+      if (this.thunderTimer <= 0) { this.thunderTimer = 9 + Math.random() * 16; audio.thunder(); }
+    }
+
+    // networking sync
+    this.syncTimer -= dt;
+    if (this.net && this.syncTimer <= 0) {
+      this.syncTimer = 0.1;
+      this.sendPlayerState();
+      if (this.isHost) this.broadcastHostState();
+    }
+
+    // FPS + dynamic resolution
+    this.fpsFrames++; this.fpsTime += dt;
+    if (this.fpsTime >= 1) {
+      this.fps = Math.round(this.fpsFrames / this.fpsTime);
+      this.fpsFrames = 0; this.fpsTime = 0;
+      const base = Math.min(window.devicePixelRatio || 1, this.quality.pixelRatio);
+      if (this.fps < 28 && this.dynScale > 0.55) { this.dynScale = Math.max(0.55, this.dynScale - 0.15); this.renderer.setPixelRatio(base * this.dynScale); }
+      else if (this.fps > 55 && this.dynScale < 1) { this.dynScale = Math.min(1, this.dynScale + 0.1); this.renderer.setPixelRatio(base * this.dynScale); }
+    }
+
+    // HUD (throttled)
+    this.hudTimer -= dt;
+    if (this.hudTimer <= 0) {
+      this.hudTimer = 0.1;
+      const dist = Math.hypot(mp.x - p.x, mp.z - p.z);
+      this.callbacks.onHUD?.({
+        health: Math.round(p.health), stamina: Math.round(p.stamina), battery: Math.round(p.battery),
+        flashlight: p.flashlight, medkits: p.medkits, hidden: p.hidden, downed: p.downed,
+        bleed: Math.ceil(p.bleed), reviveProgress: p.reviveProgress,
+        keys: this.objectives.keysCollected, keysNeeded: this.objectives.keysNeeded,
+        timer: Math.max(0, Math.ceil(this.objectives.timer)),
+        objective: this.objectiveText(),
+        prompt: this.currentInteract ? (this.currentInteract.type === 'revive' ? this.currentInteract.label : (('ontouchstart' in window) ? 'USE — ' : 'E — ') + this.currentInteract.label) : '',
+        fps: this.fps, danger: clamp(1 - dist / 24, 0, 1), chase: mp.state === 'chase',
+        isMonster: this.isMonster, escaped: p.escaped, dead: p.dead,
+      });
+    }
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  destroy() {
+    this.destroyed = true;
+    this.abort.abort();
+    audio.stopAmbience();
+    this.unlockPointer();
+    this.touchWrap?.remove();
+    if (this.world) this.world.dispose(this.scene);
+    this.renderer?.dispose();
+    this.canvas?.remove();
+  }
+}

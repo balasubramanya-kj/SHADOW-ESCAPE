@@ -1,0 +1,472 @@
+// Procedural 3D world building. All geometry/textures are original and
+// code-generated (no licensed models). GLB hook: drop licensed files into
+// public/models/ (monster.glb / player.glb) and they replace procedural figures.
+import * as THREE from 'three';
+import { mulberry32 } from './data.js';
+
+function canvasTexture(base, speck, tiles = 6, grout = 'rgba(0,0,0,0.35)') {
+  const c = document.createElement('canvas'); c.width = c.height = 256;
+  const g = c.getContext('2d');
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2600; i++) {
+    g.fillStyle = `rgba(${speck},${Math.random() * 0.16})`;
+    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+  }
+  // stains / wear streaks
+  for (let i = 0; i < 14; i++) {
+    g.fillStyle = `rgba(0,0,0,${0.05 + Math.random() * 0.1})`;
+    const x = Math.random() * 256; g.fillRect(x, Math.random() * 128, 3 + Math.random() * 10, 60 + Math.random() * 160);
+  }
+  g.strokeStyle = grout; g.lineWidth = 2;
+  const step = 256 / tiles;
+  for (let i = 0; i <= tiles; i++) {
+    g.beginPath(); g.moveTo(i * step, 0); g.lineTo(i * step, 256); g.stroke();
+    g.beginPath(); g.moveTo(0, i * step); g.lineTo(256, i * step); g.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const hex = n => '#' + n.toString(16).padStart(6, '0');
+
+export async function tryLoadGLB(url) {
+  try {
+    const head = await fetch(url, { method: 'HEAD' });
+    if (!head.ok) return null;
+    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+    const gltf = await new GLTFLoader().loadAsync(url);
+    return gltf.scene;
+  } catch { return null; }
+}
+
+export function buildSurvivor(color) {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.9 });
+  const skin = new THREE.MeshStandardMaterial({ color: 0xc9a186, roughness: 0.7 });
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.62, 4, 10), mat); body.position.y = 1.05; grp.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), skin); head.position.y = 1.72; grp.add(head);
+  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.225, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), dark); cap.position.y = 1.76; grp.add(cap);
+  const mkLimb = (x, y, len, r, m) => {
+    const pivot = new THREE.Group(); pivot.position.set(x, y, 0);
+    const limb = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 3, 8), m); limb.position.y = -len / 2 - r; pivot.add(limb);
+    grp.add(pivot); return pivot;
+  };
+  const armL = mkLimb(-0.42, 1.42, 0.52, 0.09, mat), armR = mkLimb(0.42, 1.42, 0.52, 0.09, mat);
+  const legL = mkLimb(-0.16, 0.78, 0.55, 0.11, dark), legR = mkLimb(0.16, 0.78, 0.55, 0.11, dark);
+  // flashlight in right hand + fake light cone
+  const torch = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.16, 8), dark);
+  torch.rotation.x = Math.PI / 2; torch.position.set(0, -0.62, -0.08); armR.add(torch);
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(1.5, 7, 18, 1, true),
+    new THREE.MeshBasicMaterial({ color: 0xfff2c9, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide }));
+  cone.rotation.x = -Math.PI / 2; cone.position.set(0, -0.62, -3.6); cone.visible = false; armR.add(cone);
+  grp.userData = { armL, armR, legL, legR, head, body, cone };
+  grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return grp;
+}
+
+export function buildMonsterMesh(def) {
+  const grp = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color: def.color, roughness: 0.95, transparent: def.id === 'phantom', opacity: def.id === 'phantom' ? 0.82 : 1 });
+  const s = def.scale;
+  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.34 * s, 0.95 * s, 4, 10), mat);
+  body.position.y = (def.id === 'crawler' ? 0.55 : 1.15) * s;
+  if (def.id === 'crawler') body.rotation.x = Math.PI / 2.4;
+  grp.add(body);
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.24 * s, 14, 12), mat);
+  head.position.set(0, (def.id === 'crawler' ? 0.75 : 2.0) * s, def.id === 'crawler' ? -0.55 * s : 0);
+  head.scale.y = 1.25; grp.add(head);
+  const eyeMat = new THREE.MeshBasicMaterial({ color: def.eye });
+  for (const dx of [-0.09, 0.09]) {
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.035 * s, 8, 8), eyeMat);
+    eye.position.set(dx * s, head.position.y + 0.03, head.position.z - 0.2 * s);
+    grp.add(eye);
+  }
+  const mkArm = (x, len) => {
+    const pivot = new THREE.Group(); pivot.position.set(x, (def.id === 'crawler' ? 0.7 : 1.62) * s, def.id === 'crawler' ? -0.4 * s : 0);
+    const arm = new THREE.Mesh(new THREE.CapsuleGeometry(0.08 * s, len * s, 3, 8), mat);
+    arm.position.y = -len * s / 2; pivot.add(arm);
+    // claws
+    for (let i = -1; i <= 1; i++) {
+      const claw = new THREE.Mesh(new THREE.ConeGeometry(0.02 * s, 0.22 * s, 6), new THREE.MeshStandardMaterial({ color: 0xd8d8d8 }));
+      claw.position.set(i * 0.05 * s, -len * s - 0.12 * s, 0); claw.rotation.x = Math.PI; pivot.add(claw);
+    }
+    grp.add(pivot); return pivot;
+  };
+  const armL = mkArm(-0.48 * s, def.id === 'crawler' ? 0.7 : 1.05);
+  const armR = mkArm(0.48 * s, def.id === 'crawler' ? 0.7 : 1.05);
+  const legL = mkArm(-0.2 * s, 0.7); legL.position.y = (def.id === 'crawler' ? 0.6 : 0.85) * s; legL.position.z = def.id === 'crawler' ? 0.45 * s : 0;
+  const legR = mkArm(0.2 * s, 0.7); legR.position.y = legL.position.y; legR.position.z = legL.position.z;
+  const glow = new THREE.PointLight(def.eye, 2.2, 6, 1.8); glow.position.y = 1.6 * s; grp.add(glow);
+  grp.userData = { armL, armR, legL, legR, head, body, mat, glow };
+  grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  return grp;
+}
+
+export function animateFigure(grp, t, speedFactor, crouch = false, downed = false) {
+  const u = grp.userData; if (!u.armL) return;
+  const swing = Math.sin(t * (4 + speedFactor * 5)) * 0.55 * Math.min(1, speedFactor);
+  u.armL.rotation.x = swing; u.armR.rotation.x = -swing;
+  u.legL.rotation.x = -swing * 0.9; u.legR.rotation.x = swing * 0.9;
+  if (u.head) u.head.rotation.z = Math.sin(t * 0.7) * 0.06;
+  grp.scale.y = downed ? 0.32 : crouch ? 0.68 : 1;
+  if (downed) grp.rotation.x = 0.5; else grp.rotation.x = 0;
+}
+
+export function buildWorld(scene, map, seed, quality) {
+  const rng = mulberry32(map.seed * 100000 + (seed % 100000));
+  const [W, D] = map.size;
+  const outdoor = map.weather === 'rain';
+  const group = new THREE.Group(); scene.add(group);
+  const colliders = [];      // {minX,maxX,minZ,maxZ, door?}
+  const wallColliders = [];  // for line-of-sight
+  const doors = [], interactables = [], hideSpots = [], vents = [], flickerLights = [];
+
+  scene.background = new THREE.Color(map.fog);
+  scene.fog = new THREE.FogExp2(map.fog, map.fogDensity);
+  scene.add(new THREE.HemisphereLight(map.ambient, 0x0a0a0c, 0.85));
+  const moon = new THREE.DirectionalLight(map.light, outdoor ? 0.55 : 0.18);
+  moon.position.set(30, 50, -20); scene.add(moon);
+
+  const floorTex = canvasTexture(hex(map.floor), '255,255,255', 4);
+  floorTex.repeat.set(W / 4, D / 4);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D),
+    new THREE.MeshStandardMaterial({ map: floorTex, roughness: outdoor ? 0.55 : 0.9, metalness: outdoor ? 0.15 : 0 }));
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; group.add(floor);
+
+  if (!outdoor) {
+    const ceil = new THREE.Mesh(new THREE.PlaneGeometry(W, D), new THREE.MeshStandardMaterial({ color: 0x23262b, roughness: 1 }));
+    ceil.rotation.x = Math.PI / 2; ceil.position.y = 4.2; group.add(ceil);
+  } else {
+    // stars
+    const starGeo = new THREE.BufferGeometry();
+    const pts = [];
+    for (let i = 0; i < 500; i++) pts.push((rng() - 0.5) * 300, 40 + rng() * 60, (rng() - 0.5) * 300);
+    starGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+    group.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfe0ff, size: 0.5, fog: false })));
+  }
+
+  const wallTex = canvasTexture(hex(map.wall), '0,0,0', 3);
+  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.95 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: map.accent, roughness: 0.8 });
+
+  function addWall(x, z, w, d, h = 4.2) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
+    m.position.set(x, h / 2, z); m.castShadow = true; m.receiveShadow = true; group.add(m);
+    const col = { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 };
+    colliders.push(col); wallColliders.push(col);
+    return m;
+  }
+  function addBox(x, z, w, d, h, color, opts = {}) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
+      new THREE.MeshStandardMaterial({ color, roughness: opts.rough ?? 0.9, metalness: opts.metal ?? 0, emissive: opts.emissive ?? 0x000000, emissiveIntensity: opts.emissiveIntensity ?? 1 }));
+    m.position.set(x, opts.y ?? h / 2, z);
+    if (opts.ry) m.rotation.y = opts.ry;
+    m.castShadow = true; m.receiveShadow = true; group.add(m);
+    if (!opts.noCollide) {
+      const hw = opts.ry ? Math.max(w, d) / 2 : w / 2, hd = opts.ry ? Math.max(w, d) / 2 : d / 2;
+      colliders.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd });
+    }
+    return m;
+  }
+
+  // Perimeter
+  const T = 1;
+  addWall(0, -D / 2, W + T, T); addWall(0, D / 2, W + T, T);
+  addWall(-W / 2, 0, T, D + T); addWall(W / 2, 0, T, D + T);
+
+  // Interior walls with door gaps (deterministic per seed)
+  const doorSpots = [];
+  function wallWithGaps(vertical, fixed, from, to, gaps) {
+    // gaps: array of centres along the axis, each 2.4 wide
+    const sorted = [...gaps].sort((a, b) => a - b);
+    let cur = from;
+    for (const g of sorted) {
+      const segEnd = g - 1.2;
+      if (segEnd > cur) {
+        const len = segEnd - cur, mid = (cur + segEnd) / 2;
+        if (vertical) addWall(fixed, mid, 0.6, len); else addWall(mid, fixed, len, 0.6);
+      }
+      doorSpots.push(vertical ? { x: fixed, z: g, vertical: true } : { x: g, z: fixed, vertical: false });
+      cur = g + 1.2;
+    }
+    if (to > cur) {
+      const len = to - cur, mid = (cur + to) / 2;
+      if (vertical) addWall(fixed, mid, 0.6, len); else addWall(mid, fixed, len, 0.6);
+    }
+  }
+  const j = () => (rng() - 0.5) * 6;
+  wallWithGaps(true, -W / 6, -D / 2, D / 2, [-D / 4 + j(), D / 4 + j()]);
+  wallWithGaps(true, W / 6, -D / 2, D / 2, [-D / 4 + j(), D / 4 + j()]);
+  wallWithGaps(false, 0, -W / 2, W / 2, [-W / 4 + j(), W / 4 + j()]);
+
+  // Doors in ~half the gaps (others stay open archways)
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0x4a3a2c, roughness: 0.85 });
+  doorSpots.forEach((spot, i) => {
+    if (i % 2 === 1 && rng() < 0.7) return; // open archway
+    const pivot = new THREE.Group();
+    if (spot.vertical) pivot.position.set(spot.x, 0, spot.z - 1.2); else pivot.position.set(spot.x - 1.2, 0, spot.z);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(spot.vertical ? 0.12 : 2.4, 3.1, spot.vertical ? 2.4 : 0.12), doorMat);
+    panel.position.set(spot.vertical ? 0 : 1.2, 1.55, spot.vertical ? 1.2 : 0);
+    panel.castShadow = true; pivot.add(panel);
+    const knob = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), new THREE.MeshStandardMaterial({ color: 0xc9a84c, metalness: 0.8, roughness: 0.3 }));
+    knob.position.set(spot.vertical ? 0.12 : 2.1, 1.1, spot.vertical ? 2.1 : 0.12); pivot.add(knob);
+    group.add(pivot);
+    const col = spot.vertical
+      ? { minX: spot.x - 0.35, maxX: spot.x + 0.35, minZ: spot.z - 1.2, maxZ: spot.z + 1.2 }
+      : { minX: spot.x - 1.2, maxX: spot.x + 1.2, minZ: spot.z - 0.35, maxZ: spot.z + 0.35 };
+    const door = { id: 'door' + i, x: spot.x, z: spot.z, open: 0, target: 0, pivot, col, locked: false };
+    col.door = door; colliders.push(col); wallColliders.push(col);
+    doors.push(door);
+    interactables.push({ id: door.id, type: 'door', x: spot.x, z: spot.z, radius: 2.8, label: 'Open / Close Door', door });
+  });
+
+  const spawn = { x: -W / 2 + 4, z: D / 2 - 4 };
+  const escapePos = { x: W / 2 - 1.6, z: -D / 2 + 5 };
+  const puzzlePos = { x: W / 2 - 5, z: D / 2 - 5 };
+
+  // Props scattered (avoid spawn / escape / puzzle corners)
+  const propColors = { bed: 0x9aa4ae, desk: 0x7a5c3e, crate: 0x6b5a40, tree: 0x2e4a2a, house: 0x8a7a66 };
+  const clearOf = (x, z, r) => Math.hypot(x - spawn.x, z - spawn.z) > r && Math.hypot(x - escapePos.x, z - escapePos.z) > r && Math.hypot(x - puzzlePos.x, z - puzzlePos.z) > r;
+  const propCount = 46;
+  for (let i = 0; i < propCount; i++) {
+    const x = (rng() - 0.5) * (W - 6), z = (rng() - 0.5) * (D - 6);
+    if (!clearOf(x, z, 6)) continue;
+    if (Math.abs(x + W / 6) < 2 || Math.abs(x - W / 6) < 2 || Math.abs(z) < 2) continue; // keep corridors
+    const ry = rng() < 0.5 ? 0 : Math.PI / 2;
+    if (map.prop === 'tree') {
+      const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.32, 2.6, 7), new THREE.MeshStandardMaterial({ color: 0x3d2c1e, roughness: 1 }));
+      trunk.position.set(x, 1.3, z); trunk.castShadow = true; group.add(trunk);
+      const crown = new THREE.Mesh(new THREE.ConeGeometry(1.5 + rng(), 3.6, 8), new THREE.MeshStandardMaterial({ color: propColors.tree, roughness: 1 }));
+      crown.position.set(x, 4.2, z); crown.castShadow = true; group.add(crown);
+      colliders.push({ minX: x - 0.4, maxX: x + 0.4, minZ: z - 0.4, maxZ: z + 0.4 });
+    } else if (map.prop === 'house') {
+      addBox(x, z, 4.4, 3.6, 3.2, propColors.house, { ry });
+      const roof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 1.6, 4), new THREE.MeshStandardMaterial({ color: 0x4a3428, roughness: 1 }));
+      roof.position.set(x, 4, z); roof.rotation.y = Math.PI / 4 + ry; group.add(roof);
+      const win = addBox(x + (ry ? 1.85 : 0), z + (ry ? 0 : 1.85), ry ? 0.1 : 1, ry ? 1 : 0.1, 1, 0x1a1410, { y: 1.7, noCollide: true, emissive: 0xff9a3c, emissiveIntensity: rng() < 0.3 ? 0.7 : 0.05 });
+    } else if (map.prop === 'bed') {
+      addBox(x, z, 1.1, 2.3, 0.55, 0x5a6472, { ry });
+      addBox(x, z, 1.0, 2.2, 0.18, 0xd8dde2, { ry, y: 0.64, noCollide: true });
+      if (hideSpots.filter(h => h.type === 'bed').length < 4) hideSpots.push({ id: 'bed' + i, type: 'bed', x, z });
+    } else if (map.prop === 'desk') {
+      addBox(x, z, 1.7, 0.85, 0.78, propColors.desk, { ry });
+      addBox(x, z, 0.5, 0.5, 0.5, 0x3a4a5a, { ry, y: 1.05, noCollide: true });
+    } else {
+      const s = 0.9 + rng() * 0.8;
+      addBox(x, z, s, s, s, propColors.crate, { ry: rng() * 0.6 });
+      if (rng() < 0.4) addBox(x, z, s * 0.7, s * 0.7, s * 0.7, 0x7d6a4c, { y: s + s * 0.35, ry: rng() });
+    }
+  }
+  // Lockers (hide) + cots (hide under) on every map
+  for (let i = 0; i < 5; i++) {
+    const alongTop = i % 2 === 0;
+    const x = -W / 2 + 6 + i * (W - 12) / 4, z = alongTop ? -D / 2 + 1.1 : D / 2 - 1.1;
+    if (!clearOf(x, z, 4)) continue;
+    addBox(x, z, 1, 0.7, 2.2, 0x3f5a52, { metal: 0.4, rough: 0.5 });
+    addBox(x, z + (alongTop ? 0.37 : -0.37), 0.8, 0.04, 1.9, 0x2c4038, { y: 1.1, noCollide: true, metal: 0.4 });
+    hideSpots.push({ id: 'locker' + i, type: 'locker', x, z: z + (alongTop ? 0.9 : -0.9), hideX: x, hideZ: z });
+  }
+  for (let i = 0; i < 3; i++) {
+    const x = -W / 2 + 8 + i * (W - 16) / 2, z = i % 2 ? -D / 2 + 2.2 : D / 2 - 2.2;
+    if (!clearOf(x, z, 4) || hideSpots.some(h => Math.hypot(h.x - x, h.z - z) < 4)) continue;
+    addBox(x, z, 1.1, 2.3, 0.55, 0x5a6472, {});
+    addBox(x, z, 1.0, 2.2, 0.18, 0xc8ccd2, { y: 0.64, noCollide: true });
+    hideSpots.push({ id: 'cot' + i, type: 'bed', x, z });
+  }
+  for (const h of hideSpots) {
+    interactables.push({ id: h.id, type: 'hide', x: h.x, z: h.z, radius: 2.4, label: h.type === 'locker' ? 'Hide in Locker' : 'Hide Under Bed', hide: h });
+  }
+  // Vents (Crawler)
+  for (let i = 0; i < 6; i++) {
+    const x = (rng() - 0.5) * (W - 8), z = i % 2 ? -D / 2 + 0.8 : D / 2 - 0.8;
+    addBox(x, z, 1.4, 0.25, 0.9, 0x2c3138, { y: 0.6, noCollide: true, metal: 0.6, rough: 0.4 });
+    vents.push({ x, z: z + (i % 2 ? 1.6 : -1.6) });
+  }
+
+  // Flickering lights
+  const lightPositions = [[-W / 4, -D / 4], [W / 4, -D / 4], [-W / 4, D / 4], [W / 4, D / 4], [0, 0]];
+  for (const [lx, lz] of lightPositions) {
+    const pl = new THREE.PointLight(map.light, 14, 20, 1.7);
+    pl.position.set(lx, 3.6, lz); group.add(pl);
+    const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshBasicMaterial({ color: map.light }));
+    bulb.position.copy(pl.position); group.add(bulb);
+    flickerLights.push({ light: pl, bulb, base: 14, phase: rng() * 10 });
+  }
+
+  // Escape door (east wall) + sign
+  const escFrame = addBox(W / 2 - 0.55, escapePos.z, 0.35, 2.6, 3.4, 0x2c4a3a, { metal: 0.5, rough: 0.4 });
+  const escDoorMesh = addBox(W / 2 - 0.8, escapePos.z, 0.18, 2.1, 3.0, 0x35684e, { metal: 0.6, rough: 0.35, emissive: 0xff3b30, emissiveIntensity: 0.25 });
+  const escLight = new THREE.PointLight(0xff3b30, 10, 12, 1.6);
+  escLight.position.set(W / 2 - 2, 3.4, escapePos.z); group.add(escLight);
+  const sign = addBox(W / 2 - 0.75, escapePos.z, 0.08, 1.6, 0.4, 0x10281c, { y: 3.65, noCollide: true, emissive: 0x2eff8a, emissiveIntensity: 0.9 });
+  interactables.push({ id: 'escape', type: 'escape', x: escapePos.x, z: escapePos.z, radius: 3, label: 'Escape Door' });
+
+  // Puzzle terminal
+  addBox(puzzlePos.x, puzzlePos.z, 1.3, 0.8, 1.15, 0x2c3540, { metal: 0.5, rough: 0.4 });
+  const screen = addBox(puzzlePos.x, puzzlePos.z - 0.42, 1.0, 0.06, 0.65, 0x0a141c, { y: 1.35, noCollide: true, emissive: map.accent, emissiveIntensity: 0.8 });
+  interactables.push({ id: 'puzzle', type: 'puzzle', x: puzzlePos.x, z: puzzlePos.z, radius: 2.8, label: map.puzzleName });
+
+  // Item spawns: shuffled candidate points, spaced apart, away from spawn.
+  const candidates = [];
+  for (let x = -W / 2 + 4; x <= W / 2 - 4; x += 4) for (let z = -D / 2 + 4; z <= D / 2 - 4; z += 4) {
+    if (Math.hypot(x - spawn.x, z - spawn.z) < 9) continue;
+    if (colliders.some(c => x > c.minX - 1 && x < c.maxX + 1 && z > c.minZ - 1 && z < c.maxZ + 1)) continue;
+    candidates.push({ x: x + (rng() - 0.5) * 2, z: z + (rng() - 0.5) * 2 });
+  }
+  for (let i = candidates.length - 1; i > 0; i--) { const k = Math.floor(rng() * (i + 1)); [candidates[i], candidates[k]] = [candidates[k], candidates[i]]; }
+  const chosen = [];
+  const pick = () => {
+    for (const c of candidates) if (chosen.every(o => Math.hypot(o.x - c.x, o.z - c.z) > 7)) { chosen.push(c); return c; }
+    const c = candidates[chosen.length % candidates.length] || { x: 0, z: 0 }; chosen.push(c); return c;
+  };
+
+  const itemMeshes = new Map();
+  function addItem(id, type, label, build) {
+    const pos = pick();
+    const mesh = build(); mesh.position.set(pos.x, 0.9, pos.z); group.add(mesh);
+    const glow = new THREE.PointLight(type === 'key' ? 0xffd34d : type === 'battery' ? 0x57ff8a : 0xff6a6a, 3.5, 5, 1.8);
+    glow.position.set(pos.x, 1.1, pos.z); group.add(glow);
+    const item = { id, type, x: pos.x, z: pos.z, radius: 2.4, label, mesh, glow, taken: false };
+    interactables.push(item); itemMeshes.set(id, item);
+    return item;
+  }
+  for (let i = 0; i < map.keys; i++) {
+    addItem('key' + i, 'key', map.puzzle === 'sequence' ? 'Pick up Fuse' : 'Pick up Key', () => {
+      const g = new THREE.Group();
+      const gold = new THREE.MeshStandardMaterial({ color: 0xffd34d, metalness: 0.85, roughness: 0.25, emissive: 0x664d00 });
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.045, 8, 18), gold); g.add(ring);
+      const shaft = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.42, 0.07), gold); shaft.position.y = -0.32; g.add(shaft);
+      const tooth = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.07, 0.07), gold); tooth.position.set(0.06, -0.48, 0); g.add(tooth);
+      return g;
+    });
+  }
+  for (let i = 0; i < 4; i++) {
+    addItem('battery' + i, 'battery', 'Pick up Battery', () => {
+      const g = new THREE.Group();
+      const cell = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.34, 10), new THREE.MeshStandardMaterial({ color: 0x2e8a4a, roughness: 0.4, emissive: 0x0a3318 }));
+      g.add(cell);
+      const capTop = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.07, 8), new THREE.MeshStandardMaterial({ color: 0xc9c9c9, metalness: 0.8 }));
+      capTop.position.y = 0.2; g.add(capTop);
+      return g;
+    });
+  }
+  for (let i = 0; i < 3; i++) {
+    addItem('medkit' + i, 'medkit', 'Pick up Medkit', () => {
+      const g = new THREE.Group();
+      const box = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.3, 0.34), new THREE.MeshStandardMaterial({ color: 0xeef1f4, roughness: 0.5 }));
+      g.add(box);
+      const crossMat = new THREE.MeshBasicMaterial({ color: 0xd92b2b });
+      const c1 = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.09, 0.02), crossMat); c1.position.z = -0.18; g.add(c1);
+      const c2 = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.26, 0.02), crossMat); c2.position.z = -0.18; g.add(c2);
+      return g;
+    });
+  }
+  // Note with keypad code (code maps) near spawn area but not at spawn
+  let code = null;
+  if (map.puzzle === 'code') {
+    code = String(1000 + Math.floor(rng() * 9000));
+    const notePos = { x: spawn.x + 5, z: spawn.z - 2 };
+    addBox(notePos.x, notePos.z, 0.9, 0.9, 0.8, 0x5a4a38, {});
+    const paper = addBox(notePos.x, notePos.z, 0.5, 0.36, 0.03, 0xf2ecd8, { y: 0.86, noCollide: true, emissive: 0x55503c, emissiveIntensity: 0.5 });
+    interactables.push({ id: 'note', type: 'note', x: notePos.x, z: notePos.z, radius: 2.6, label: 'Read Note' });
+  }
+  const sequence = Array.from({ length: 4 }, () => Math.floor(rng() * 4));
+  const wireOrder = [0, 1, 2, 3].sort(() => rng() - 0.5);
+
+  // Particles: rain (outdoor) or dust (indoor)
+  const pCount = quality.particles;
+  const pGeo = new THREE.BufferGeometry();
+  const pPos = new Float32Array(pCount * 3);
+  for (let i = 0; i < pCount; i++) {
+    pPos[i * 3] = (rng() - 0.5) * W; pPos[i * 3 + 1] = rng() * 12; pPos[i * 3 + 2] = (rng() - 0.5) * D;
+  }
+  pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pPos, 3));
+  const particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
+    color: outdoor ? 0xaac8e8 : 0xcfc4a8, size: outdoor ? 0.09 : 0.045, transparent: true, opacity: outdoor ? 0.65 : 0.5,
+  }));
+  group.add(particles);
+
+  const world = {
+    group, colliders, wallColliders, doors, interactables, hideSpots, vents, itemMeshes,
+    spawn, escapePos, puzzlePos, code, sequence, wireOrder, bounds: { W, D }, map,
+    escapeUnlocked: false,
+    setEscapeUnlocked(v) {
+      this.escapeUnlocked = v;
+      escLight.color.set(v ? 0x2eff8a : 0xff3b30);
+      escDoorMesh.material.emissive.set(v ? 0x1d7a44 : 0xff3b30);
+    },
+    takeItem(id) {
+      const item = itemMeshes.get(id);
+      if (item && !item.taken) { item.taken = true; item.mesh.visible = false; item.glow.visible = false; return true; }
+      return false;
+    },
+    collide(pos, radius) {
+      pos.x = Math.max(-W / 2 + radius + 0.4, Math.min(W / 2 - radius - 0.4, pos.x));
+      pos.z = Math.max(-D / 2 + radius + 0.4, Math.min(D / 2 - radius - 0.4, pos.z));
+      for (const c of colliders) {
+        if (c.door && c.door.open > 0.55) continue;
+        const nx = Math.max(c.minX, Math.min(c.maxX, pos.x));
+        const nz = Math.max(c.minZ, Math.min(c.maxZ, pos.z));
+        const dx = pos.x - nx, dz = pos.z - nz;
+        const d2 = dx * dx + dz * dz;
+        if (d2 < radius * radius) {
+          if (d2 > 1e-6) {
+            const d = Math.sqrt(d2);
+            pos.x = nx + dx / d * radius; pos.z = nz + dz / d * radius;
+          } else {
+            // centre inside box: push out along smallest penetration
+            const left = pos.x - c.minX, right = c.maxX - pos.x, top = pos.z - c.minZ, bottom = c.maxZ - pos.z;
+            const m = Math.min(left, right, top, bottom);
+            if (m === left) pos.x = c.minX - radius; else if (m === right) pos.x = c.maxX + radius;
+            else if (m === top) pos.z = c.minZ - radius; else pos.z = c.maxZ + radius;
+          }
+        }
+      }
+    },
+    losBlocked(ax, az, bx, bz) {
+      const dist = Math.hypot(bx - ax, bz - az);
+      const steps = Math.max(2, Math.ceil(dist / 0.5));
+      for (let i = 1; i < steps; i++) {
+        const t = i / steps, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+        for (const c of wallColliders) {
+          if (c.door && c.door.open > 0.55) continue;
+          if (x > c.minX && x < c.maxX && z > c.minZ && z < c.maxZ) return true;
+        }
+      }
+      return false;
+    },
+    update(dt, t) {
+      for (const door of doors) {
+        door.open += (door.target - door.open) * Math.min(1, dt * 5);
+        door.pivot.rotation.y = door.open * 1.9;
+      }
+      for (const item of itemMeshes.values()) {
+        if (item.taken) continue;
+        item.mesh.rotation.y = t * 1.6;
+        item.mesh.position.y = 0.9 + Math.sin(t * 2 + item.x) * 0.1;
+      }
+      for (const fl of flickerLights) {
+        const n = Math.sin(t * 23 + fl.phase) * Math.sin(t * 7.3 + fl.phase * 2);
+        const flick = n > 0.86 ? 0.15 : 1 - Math.max(0, n) * 0.18;
+        fl.light.intensity = fl.base * flick;
+        fl.bulb.material.color.setHex(map.light).multiplyScalar(0.4 + flick * 0.6);
+      }
+      screen.material.emissiveIntensity = 0.6 + Math.sin(t * 3) * 0.3;
+      const arr = pGeo.attributes.position.array;
+      const fall = outdoor ? 16 : 0.35;
+      for (let i = 0; i < pCount; i++) {
+        arr[i * 3 + 1] -= fall * dt * (0.7 + (i % 5) * 0.12);
+        if (!outdoor) arr[i * 3] += Math.sin(t + i) * dt * 0.15;
+        if (arr[i * 3 + 1] < 0) arr[i * 3 + 1] = outdoor ? 12 : 4;
+      }
+      pGeo.attributes.position.needsUpdate = true;
+    },
+    dispose(scene) {
+      scene.remove(group);
+      group.traverse(o => { o.geometry?.dispose?.(); if (o.material) (Array.isArray(o.material) ? o.material : [o.material]).forEach(m => { m.map?.dispose?.(); m.dispose?.(); }); });
+    },
+  };
+  return world;
+}

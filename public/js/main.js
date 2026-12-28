@@ -1,0 +1,560 @@
+// SHADOW ESCAPE V2.0 — UI, menus, lobby, progression screens, puzzle modals.
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, mapById, monsterById } from './data.js';
+import { loadProfile, saveProfile, loadSettings, saveSettings, levelProgress, applyMatchResult, isOutfitUnlocked } from './progression.js';
+import { Net, VoiceChat } from './network.js';
+import { Game } from './game.js';
+import { audio } from './audio.js';
+
+const $ = id => document.getElementById(id);
+const profile = loadProfile();
+const settings = loadSettings();
+let selectedMap = 'hospital', selectedMonster = 'shadow';
+let net = null, room = null, myId = null, myToken = null;
+let game = null, voice = null, readyState = false, lastMatch = null;
+let rotateDismissed = false, installPrompt = null;
+
+function toast(msg, ms = 3400) {
+  const t = $('toast');
+  t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add('hidden'), ms);
+}
+function show(screenId) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.toggle('active', s.id === screenId));
+  updateRotateOverlay();
+}
+function playerName() {
+  const name = $('player-name').value.trim() || profile.name || ('Survivor' + Math.floor(1000 + Math.random() * 9000));
+  profile.name = name; saveProfile(profile);
+  $('player-name').value = name;
+  return name;
+}
+function refreshMenu() {
+  $('player-name').value = profile.name || '';
+  $('menu-level').textContent = 'Lv ' + levelProgress(profile).level + ' · ' + profile.xp + ' XP';
+}
+
+// ---------- Setup screen ----------
+function renderSetup() {
+  $('map-grid').innerHTML = MAPS.map(m => `
+    <button class="card ${m.id === selectedMap ? 'selected' : ''}" data-map="${m.id}">
+      <div class="icon">${m.icon}</div><div class="cname">${m.name}</div>
+      <div class="cdesc">${m.desc}</div>
+      <div class="cmeta">${m.keys} ${m.puzzle === 'sequence' ? 'fuses' : 'keys'} · ${m.puzzleName} · ${Math.round(m.time / 60)} min</div>
+    </button>`).join('');
+  $('monster-grid').innerHTML = MONSTERS.map(m => `
+    <button class="card ${m.id === selectedMonster ? 'selected' : ''}" data-monster="${m.id}">
+      <div class="icon">${m.icon}</div><div class="cname">${m.name}</div>
+      <div class="cdesc">${m.desc}</div><div class="cmeta">${m.ability}</div>
+    </button>`).join('');
+  document.querySelectorAll('[data-map]').forEach(el => el.onclick = () => { selectedMap = el.dataset.map; renderSetup(); });
+  document.querySelectorAll('[data-monster]').forEach(el => el.onclick = () => { selectedMonster = el.dataset.monster; renderSetup(); });
+}
+
+// ---------- Characters / inventory / leaderboard ----------
+function renderCharacters() {
+  const prog = levelProgress(profile);
+  $('characters-hint').textContent = `Level ${prog.level} · ${prog.into}/${prog.needed} XP to next level. Earn XP by escaping, collecting keys and reviving teammates.`;
+  $('outfit-grid').innerHTML = OUTFITS.map(o => {
+    const unlocked = isOutfitUnlocked(profile, o);
+    return `<button class="card ${profile.outfit === o.id ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-outfit="${o.id}">
+      <div class="swatch" style="background:#${o.color.toString(16).padStart(6, '0')}"></div>
+      <div class="cname">${o.name}</div><div class="cdesc">${o.desc}</div>
+      <div class="cmeta">${unlocked ? (profile.outfit === o.id ? '✔ Equipped' : 'Tap to equip') : '🔒 Unlocks at level ' + o.unlockLevel}</div>
+    </button>`;
+  }).join('');
+  document.querySelectorAll('[data-outfit]').forEach(el => el.onclick = () => {
+    const outfit = OUTFITS.find(o => o.id === el.dataset.outfit);
+    if (!isOutfitUnlocked(profile, outfit)) { toast(`🔒 ${outfit.name} unlocks at level ${outfit.unlockLevel}. Keep escaping!`); return; }
+    profile.outfit = outfit.id; saveProfile(profile);
+    net?.emit('setOutfit', outfit.id);
+    renderCharacters(); toast(outfit.name + ' equipped.');
+  });
+}
+function renderInventory() {
+  const prog = levelProgress(profile);
+  const stats = [
+    [prog.level, 'Level'], [profile.xp, 'Total XP'], [profile.matches, 'Matches'],
+    [profile.escapes, 'Escapes'], [profile.keys, 'Keys found'], [profile.revives, 'Revives'],
+    [Object.keys(profile.escapedMaps || {}).length + '/6', 'Maps escaped'],
+    [profile.achievements.length + '/' + ACHIEVEMENTS.length, 'Achievements'],
+  ];
+  $('profile-stats').innerHTML = stats.map(([v, k]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
+  $('achievement-list').innerHTML = ACHIEVEMENTS.map(a => `
+    <div class="ach ${profile.achievements.includes(a.id) ? 'unlocked' : ''}">
+      <span style="font-size:24px">${profile.achievements.includes(a.id) ? '🏅' : '🔒'}</span>
+      <div><b>${a.name}</b><div class="hint">${a.desc}</div></div>
+    </div>`).join('');
+}
+async function renderLeaderboard() {
+  $('lb-local').innerHTML = profile.localScores.length
+    ? profile.localScores.map((s, i) => `<div class="lb-row"><span class="rank">#${i + 1}</span><span class="lname">${escapeHtml(s.name)}</span><span>${s.escaped ? '✅ Escaped' : '💀 Caught'} · ${mapById(s.map).name}</span><b>${s.xp} XP</b></div>`).join('')
+    : '<p class="hint">No matches yet. Play your first escape!</p>';
+  $('lb-server').innerHTML = '<p class="hint">Loading live session scores…</p>';
+  try {
+    const res = await fetch('/api/leaderboard');
+    const data = await res.json();
+    $('lb-server-title').textContent = 'Leaderboard — ' + data.scope;
+    $('lb-server').innerHTML = data.scores.length
+      ? data.scores.map((s, i) => `<div class="lb-row"><span class="rank">#${i + 1}</span><span class="lname">${escapeHtml(s.name)}</span><span>${s.escaped ? '✅ Escaped' : '💀 Caught'} · ${mapById(s.map).name}</span><b>${s.xp} XP</b></div>`).join('')
+      : '<p class="hint">No scores on this server yet. Be the first to escape!</p>';
+  } catch {
+    $('lb-server').innerHTML = '<p class="hint">Server unreachable right now — your device scores below still work.</p>';
+  }
+}
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// ---------- Networking / lobby ----------
+async function ensureNet() {
+  if (!net) {
+    net = new Net();
+    net.on('joined', onJoined);
+    net.on('roomState', onRoomState);
+    net.on('gameStarted', onGameStarted);
+    net.on('backToLobby', r => { room = r; destroyGame(); renderLobby(); show('screen-lobby'); toast('Back in the lobby. Ready up to play again!'); });
+    net.on('playerState', s => game?.handlePlayerState(s));
+    net.on('hostState', s => game?.applyHostState(s));
+    net.on('action', a => game?.handleAction(a));
+    net.on('chat', onChat);
+    net.on('errorMsg', msg => { toast('⚠️ ' + msg); $('multi-status').textContent = msg; if ($('screen-lobby').classList.contains('active')) renderLobby(); });
+    net.on('reportAck', msg => toast('🛡️ ' + msg, 4500));
+  }
+  await net.connect();
+  return net;
+}
+function onJoined(d) {
+  room = d.room; myId = d.playerId; myToken = d.token;
+  try { localStorage.setItem('shadowEscape.session', JSON.stringify({ code: d.code, token: d.token })); } catch {}
+  if (d.reconnected && room.state === 'playing') {
+    toast('🔁 Reconnected to your match!');
+    startGame({
+      seed: room.seed, mapId: room.settings.map, monsterId: room.settings.monster,
+      players: room.players, initialHostState: d.lastHostState, initialPlayerStates: d.playerStates,
+    });
+  } else {
+    renderLobby(); show('screen-lobby');
+    if (d.reconnected) toast('🔁 Reconnected to room ' + d.code);
+  }
+}
+function onRoomState(r) {
+  const wasHost = room?.hostId === myId;
+  room = r;
+  if (game && !wasHost && room.hostId === myId) {
+    game.isHost = true;
+    toast('👑 Host left — you are now hosting the monster & objectives.');
+  }
+  if ($('screen-lobby').classList.contains('active')) renderLobby();
+  voice?.refreshBlockState();
+}
+function onGameStarted(d) {
+  room = d.room;
+  startGame({ seed: d.seed, mapId: d.settings.map, monsterId: d.settings.monster, players: d.room.players });
+}
+function renderLobby() {
+  if (!room) return;
+  $('lobby-code').textContent = room.code;
+  const isHost = room.hostId === myId;
+  $('lobby-players').innerHTML = room.players.map(p => `
+    <div class="player-row">
+      <span>${p.role === 'monster' ? '👹' : '🧍'}</span>
+      <span class="pname">${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${room.hostId === p.id ? ' 👑' : ''}</span>
+      <span class="ptag">${p.connected ? '' : '📴 reconnecting…'}</span>
+      <span class="${p.ready || room.hostId === p.id ? 'ready-yes' : 'ready-no'}">${room.hostId === p.id ? 'HOST' : p.ready ? '✔ READY' : '…'}</span>
+      ${p.id !== myId ? `<button class="icon-btn ${profile.blocked.includes(p.name) ? 'active' : ''}" data-block="${escapeHtml(p.name)}" title="Block/mute player">🚫</button>
+      <button class="icon-btn" data-report="${escapeHtml(p.name)}" title="Report player">⚑</button>` : ''}
+    </div>`).join('');
+  document.querySelectorAll('[data-block]').forEach(btn => btn.onclick = () => {
+    const name = btn.dataset.block;
+    if (profile.blocked.includes(name)) { profile.blocked = profile.blocked.filter(n => n !== name); toast(name + ' unblocked.'); }
+    else { profile.blocked.push(name); toast('🚫 ' + name + ' blocked — their chat & voice are muted for you.'); }
+    saveProfile(profile); voice?.refreshBlockState(); renderLobby();
+  });
+  document.querySelectorAll('[data-report]').forEach(btn => btn.onclick = () => {
+    const reason = prompt('Report ' + btn.dataset.report + ' — what happened? (teammates will not see this)', 'Abusive behaviour');
+    if (reason) net?.emit('report', { targetName: btn.dataset.report, reason });
+  });
+  $('lobby-map').value = room.settings.map;
+  $('lobby-monster').value = room.settings.monster;
+  $('lobby-map').disabled = !isHost;
+  $('lobby-monster').disabled = !isHost;
+  const me = room.players.find(p => p.id === myId);
+  if (me) $('lobby-role').value = me.role;
+  readyState = !!me?.ready;
+  $('btn-ready').textContent = readyState ? '✖ Not Ready' : '✔ Ready';
+  $('btn-start-match').classList.toggle('hidden', !isHost);
+  $('lobby-hint').textContent = isHost
+    ? 'You are the host: pick map & monster, then Start when everyone is ready.'
+    : 'Waiting for the host to start. Tap Ready when you are set!';
+}
+function onChat(m) {
+  if (profile.blocked.includes(m.name)) return;
+  const box = $('chat-messages');
+  box.innerHTML += `<div><b>${escapeHtml(m.name)}:</b> ${escapeHtml(m.text)}</div>`;
+  box.scrollTop = box.scrollHeight;
+}
+async function joinFlow(action) {
+  $('multi-status').textContent = 'Connecting…';
+  try {
+    await ensureNet();
+    audio.init();
+    action();
+  } catch (e) {
+    $('multi-status').textContent = e.message;
+    toast('⚠️ ' + e.message);
+  }
+}
+
+// ---------- Voice (opt-in) ----------
+async function toggleVoice() {
+  if (!net || !room) { toast('Join a multiplayer room first — voice works in rooms.'); return; }
+  try {
+    if (!voice) {
+      voice = new VoiceChat(net, myId,
+        () => room.players.map(p => p.id),
+        id => { const p = room.players.find(pl => pl.id === id); return p ? profile.blocked.includes(p.name) : false; });
+      net.voice = voice;
+    }
+    if (!voice.enabled) {
+      await voice.enable();
+      toast('🎙️ Voice on. Teammates who also enabled voice can hear you.');
+    } else {
+      voice.setMuted(!voice.muted);
+      toast(voice.muted ? '🔇 Microphone muted.' : '🎙️ Microphone on.');
+    }
+    updateVoiceButtons();
+  } catch (e) {
+    toast('🎙️ Voice unavailable: ' + e.message);
+  }
+}
+function updateVoiceButtons() {
+  const label = !voice?.enabled ? '🎙️ Enable Voice (opt-in)' : voice.muted ? '🔇 Voice Muted (tap to unmute)' : '🎙️ Voice On (tap to mute)';
+  $('btn-voice').textContent = label;
+  $('btn-pause-voice').textContent = label;
+}
+
+// ---------- Game lifecycle ----------
+function destroyGame() {
+  if (game) { game.destroy(); game = null; }
+  $('hud').classList.add('hidden');
+  $('modal-end').classList.add('hidden');
+  $('modal-pause').classList.add('hidden');
+}
+function startGame({ seed, mapId, monsterId, players, initialHostState = null, initialPlayerStates = null, multiplayer = true }) {
+  destroyGame();
+  $('loader').classList.remove('hidden');
+  $('loader-text').textContent = 'Entering ' + mapById(mapId).name + '…';
+  show('screen-game');
+  lastMatch = { seed, mapId, monsterId, players, multiplayer };
+  // let loader paint before heavy world build
+  setTimeout(() => {
+    try {
+      game = new Game({
+        container: $('game-container'),
+        map: mapById(mapId), monsterDef: monsterById(monsterId), seed,
+        settings, outfit: profile.outfit,
+        isHost: multiplayer ? room?.hostId === myId : true,
+        myId: multiplayer ? myId : 'solo',
+        players, net: multiplayer ? net : null,
+        initialHostState, initialPlayerStates,
+        callbacks: {
+          onHUD: updateHUD,
+          onToast: msg => toast(msg),
+          onDamage: () => {
+            const f = $('damage-flash'); f.style.opacity = 1;
+            setTimeout(() => f.style.opacity = 0, 220);
+            if (navigator.vibrate) navigator.vibrate(120);
+          },
+          onPuzzle: openPuzzle,
+          onNote: (code, done) => {
+            $('note-code').textContent = code;
+            $('modal-note').classList.remove('hidden');
+            $('btn-note-close').onclick = () => { $('modal-note').classList.add('hidden'); done(); };
+          },
+          onPause: () => { if (game) { game.inputEnabled = false; $('modal-pause').classList.remove('hidden'); } },
+          onEnd: onMatchEnd,
+        },
+      });
+      game.start();
+      $('hud').classList.remove('hidden');
+      $('loader').classList.add('hidden');
+      try { screen.orientation?.lock?.('landscape').catch(() => {}); } catch {}
+      updateRotateOverlay();
+      if (!('ontouchstart' in window)) toast('Click the game to capture your mouse. WASD + mouse, E to interact.', 4200);
+    } catch (e) {
+      console.error(e);
+      $('loader').classList.add('hidden');
+      toast('⚠️ Failed to start: ' + e.message);
+      show('screen-menu');
+    }
+  }, 60);
+}
+function updateHUD(h) {
+  $('hud-objective').textContent = h.objective;
+  const mins = Math.floor(h.timer / 60), secs = String(h.timer % 60).padStart(2, '0');
+  $('hud-timer').textContent = `${mins}:${secs}`;
+  $('hud-timer').classList.toggle('low', h.timer < 60);
+  $('hud-keys').textContent = h.isMonster ? '' : `🔑 ${h.keys}/${h.keysNeeded}`;
+  $('hud-prompt').textContent = h.prompt || '';
+  $('bar-health').style.width = h.health + '%';
+  $('bar-stamina').style.width = h.stamina + '%';
+  $('bar-battery').style.width = h.battery + '%';
+  $('row-battery').style.opacity = h.isMonster ? 0.25 : 1;
+  $('hud-medkits').textContent = h.medkits ? '🧰×' + h.medkits : '';
+  $('hud-fps').textContent = settings.fpsMeter ? h.fps + ' FPS' : '';
+  const danger = $('hud-danger');
+  danger.style.opacity = h.danger > 0.45 ? Math.min(1, h.danger) : 0;
+  danger.textContent = h.chase ? '‼️' : '👁️';
+  const rw = $('revive-wrap');
+  rw.classList.toggle('hidden', !(h.reviveProgress > 0));
+  $('revive-fill').style.width = (h.reviveProgress * 100) + '%';
+}
+function onMatchEnd(result) {
+  const map = mapById(lastMatch.mapId), monster = monsterById(lastMatch.monsterId);
+  const applied = applyMatchResult(profile, {
+    xp: result.xp, escaped: result.escaped, mapId: lastMatch.mapId,
+    keys: result.stats.keys, revives: result.stats.revives,
+  });
+  if (lastMatch.multiplayer && net) net.emit('submitScore', { xp: result.xp, escaped: result.escaped, map: lastMatch.mapId, monster: lastMatch.monsterId });
+  refreshMenu();
+  $('end-title').textContent = result.isMonster
+    ? (result.reason === 'escaped' ? 'They Escaped…' : '👹 The Monster Wins!')
+    : result.escaped ? '🎉 You Escaped!' : result.reason === 'time' ? '⏰ Time Ran Out' : '💀 It Caught You';
+  $('end-desc').textContent = `${map.name} · ${monster.name} · survived ${result.stats.survived}s`;
+  $('end-stats').innerHTML = [
+    ['+' + result.xp, 'XP earned'], [result.stats.keys, 'Keys'], [result.stats.revives, 'Revives'],
+    [levelProgress(profile).level, 'Level'],
+  ].map(([v, k]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
+  const unlocks = [];
+  if (applied.newLevel) unlocks.push('⭐ Level up! You are now level ' + applied.newLevel);
+  for (const o of applied.newOutfits) unlocks.push('👕 New outfit unlocked: ' + o.name);
+  for (const a of applied.newAchievements) unlocks.push('🏅 Achievement: ' + a.name);
+  $('end-unlocks').textContent = unlocks.join('  ·  ');
+  $('btn-end-lobby').classList.toggle('hidden', !lastMatch.multiplayer);
+  $('btn-end-again').textContent = lastMatch.multiplayer ? '↻ Back to Lobby' : '↻ Play Again';
+  setTimeout(() => $('modal-end').classList.remove('hidden'), 900);
+}
+
+// ---------- Puzzle modals ----------
+const SEQ_SYMBOLS = ['▲', '●', '■', '◆'];
+const SEQ_COLORS = ['#ff5a6e', '#ffd34d', '#2eff8a', '#6ac8ff'];
+const WIRE_COLORS = [{ name: 'RED', css: '#e23b4e' }, { name: 'BLUE', css: '#3b82e2' }, { name: 'GREEN', css: '#2e9e5b' }, { name: 'YELLOW', css: '#e8c93a' }];
+function openPuzzle(puzzle, done) {
+  const modal = $('modal-puzzle'), body = $('puzzle-body');
+  $('puzzle-title').textContent = puzzle.name;
+  modal.classList.remove('hidden');
+  let finished = false;
+  const finish = solved => { if (finished) return; finished = true; modal.classList.add('hidden'); done(solved); };
+  $('btn-puzzle-close').onclick = () => finish(false);
+
+  if (puzzle.type === 'sequence') {
+    $('puzzle-desc').textContent = 'Memorise the symbol sequence, then repeat it. Wrong symbol resets your progress!';
+    body.innerHTML = `<div class="puzzle-seq-display" id="seq-display"></div>
+      <div class="puzzle-btns">${SEQ_SYMBOLS.map((s, i) => `<button class="pbtn" data-seq="${i}" style="color:${SEQ_COLORS[i]}">${s}</button>`).join('')}</div>
+      <p class="hint" id="seq-progress"></p>`;
+    const display = body.querySelector('#seq-display');
+    display.innerHTML = puzzle.sequence.map(i => `<span style="color:${SEQ_COLORS[i]}">${SEQ_SYMBOLS[i]}</span>`).join(' ');
+    let progress = 0, accepting = false;
+    setTimeout(() => { display.textContent = '? ? ? ?'; accepting = true; }, 2600);
+    body.querySelectorAll('[data-seq]').forEach(btn => btn.onclick = () => {
+      if (!accepting) return;
+      const val = Number(btn.dataset.seq);
+      if (val === puzzle.sequence[progress]) {
+        progress++; audio.beep(true);
+        body.querySelector('#seq-progress').textContent = '✔'.repeat(progress) + '·'.repeat(4 - progress);
+        if (progress >= puzzle.sequence.length) { toast('⚡ Sequence correct!'); setTimeout(() => finish(true), 350); }
+      } else {
+        progress = 0; audio.beep(false);
+        body.querySelector('#seq-progress').textContent = '✖ Wrong! Sequence shown again…';
+        display.innerHTML = puzzle.sequence.map(i => `<span style="color:${SEQ_COLORS[i]}">${SEQ_SYMBOLS[i]}</span>`).join(' ');
+        accepting = false;
+        setTimeout(() => { display.textContent = '? ? ? ?'; accepting = true; }, 2000);
+      }
+    });
+  } else if (puzzle.type === 'code') {
+    $('puzzle-desc').textContent = 'Enter the 4-digit code from the note. (No note? Search near where you spawned.)';
+    body.innerHTML = `<div class="keypad-display" id="kp-display">____</div>
+      <div class="keypad">${[1,2,3,4,5,6,7,8,9,'C',0,'⌫'].map(k => `<button class="pbtn" data-key="${k}">${k}</button>`).join('')}</div>`;
+    let entry = '';
+    const render = () => body.querySelector('#kp-display').textContent = (entry + '____').slice(0, 4);
+    body.querySelectorAll('[data-key]').forEach(btn => btn.onclick = () => {
+      const k = btn.dataset.key;
+      if (k === 'C') entry = '';
+      else if (k === '⌫') entry = entry.slice(0, -1);
+      else if (entry.length < 4) entry += k;
+      audio.beep(true); render();
+      if (entry.length === 4) {
+        if (entry === puzzle.code) { toast('🔓 Code accepted!'); setTimeout(() => finish(true), 350); }
+        else { audio.beep(false); toast('✖ Wrong code!'); entry = ''; setTimeout(render, 450); }
+      }
+    });
+  } else { // wires
+    $('puzzle-desc').textContent = 'Reconnect the wires in the order shown by the indicator lights:';
+    body.innerHTML = `<div class="puzzle-seq-display">${puzzle.wireOrder.map(i => `<span style="color:${WIRE_COLORS[i].css}">●</span>`).join(' ')}</div>
+      <div style="display:grid;gap:9px;width:100%">${[0,1,2,3].map(i => `<button class="wire-btn" data-wire="${i}" style="background:${WIRE_COLORS[i].css}">${WIRE_COLORS[i].name} WIRE</button>`).join('')}</div>
+      <p class="hint" id="wire-progress"></p>`;
+    let progress = 0;
+    body.querySelectorAll('[data-wire]').forEach(btn => btn.onclick = () => {
+      const val = Number(btn.dataset.wire);
+      if (val === puzzle.wireOrder[progress]) {
+        progress++; audio.beep(true); btn.style.opacity = 0.35; btn.disabled = true;
+        body.querySelector('#wire-progress').textContent = `Connected ${progress}/4`;
+        if (progress >= 4) { toast('⚡ Power restored!'); setTimeout(() => finish(true), 350); }
+      } else {
+        progress = 0; audio.beep(false);
+        body.querySelector('#wire-progress').textContent = '✖ Spark! Wrong order — start again.';
+        body.querySelectorAll('[data-wire]').forEach(b => { b.style.opacity = 1; b.disabled = false; });
+      }
+    });
+  }
+}
+
+// ---------- Rotate overlay ----------
+function updateRotateOverlay() {
+  const inGame = $('screen-game').classList.contains('active');
+  const portrait = window.innerHeight > window.innerWidth;
+  const touch = 'ontouchstart' in window;
+  $('rotate-overlay').classList.toggle('hidden', !(inGame && portrait && touch && !rotateDismissed));
+}
+window.addEventListener('resize', updateRotateOverlay);
+$('rotate-overlay').addEventListener('click', () => { rotateDismissed = true; updateRotateOverlay(); });
+
+// ---------- Wire up menu ----------
+function init() {
+  refreshMenu();
+  renderSetup();
+  $('lobby-map').innerHTML = MAPS.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
+  $('lobby-monster').innerHTML = MONSTERS.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
+  $('player-name').addEventListener('change', playerName);
+
+  document.querySelectorAll('[data-back]').forEach(btn => btn.onclick = () => { refreshMenu(); show('screen-menu'); });
+  $('btn-play').onclick = () => { playerName(); renderSetup(); show('screen-setup'); };
+  $('btn-multiplayer').onclick = () => { playerName(); show('screen-multi'); };
+  $('btn-create-room').onclick = () => { playerName(); show('screen-multi'); toast('Choose private or public room 👇'); };
+  $('btn-join-room').onclick = () => { playerName(); show('screen-multi'); $('join-code').focus(); };
+  $('btn-characters').onclick = () => { renderCharacters(); show('screen-characters'); };
+  $('btn-inventory').onclick = () => { renderInventory(); show('screen-inventory'); };
+  $('btn-leaderboard').onclick = () => { renderLeaderboard(); show('screen-leaderboard'); };
+  $('btn-settings').onclick = () => show('screen-settings');
+  $('btn-help').onclick = () => show('screen-help');
+
+  $('btn-random').onclick = () => {
+    selectedMap = MAPS[Math.floor(Math.random() * MAPS.length)].id;
+    selectedMonster = MONSTERS[Math.floor(Math.random() * MONSTERS.length)].id;
+    renderSetup();
+  };
+  $('btn-start-solo').onclick = () => {
+    audio.init();
+    startGame({
+      seed: Math.floor(Math.random() * 1e9), mapId: selectedMap, monsterId: selectedMonster,
+      players: [{ id: 'solo', name: playerName(), outfit: profile.outfit, role: 'survivor' }],
+      multiplayer: false,
+    });
+  };
+
+  $('btn-quick-join').onclick = () => joinFlow(() => net.emit('quickJoin', { name: playerName(), outfit: profile.outfit }));
+  $('btn-create-private').onclick = () => joinFlow(() => net.emit('createRoom', { name: playerName(), outfit: profile.outfit, isPublic: false }));
+  $('btn-create-public').onclick = () => joinFlow(() => net.emit('createRoom', { name: playerName(), outfit: profile.outfit, isPublic: true }));
+  $('btn-join-code').onclick = () => {
+    const code = $('join-code').value.trim().toUpperCase();
+    if (code.length < 4) { toast('Enter the 5-letter room code.'); return; }
+    joinFlow(() => net.emit('joinRoom', { code, name: playerName(), outfit: profile.outfit }));
+  };
+  $('join-code').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-join-code').click(); });
+
+  $('btn-copy-code').onclick = async () => {
+    const link = location.origin + location.pathname + '?room=' + room.code;
+    try { await navigator.clipboard.writeText(link); toast('🔗 Invite link copied: ' + link); }
+    catch { toast('Room code: ' + room.code + ' — link: ' + link, 6000); }
+  };
+  $('btn-leave-lobby').onclick = () => {
+    net?.emit('leaveRoom');
+    try { localStorage.removeItem('shadowEscape.session'); } catch {}
+    room = null; voice?.disable(); voice = null; updateVoiceButtons();
+    show('screen-menu');
+  };
+  $('btn-ready').onclick = () => net?.emit('setReady', !readyState);
+  $('btn-start-match').onclick = () => net?.emit('startGame');
+  $('btn-voice').onclick = toggleVoice;
+  $('lobby-map').onchange = e => net?.emit('updateSettings', { map: e.target.value });
+  $('lobby-monster').onchange = e => net?.emit('updateSettings', { monster: e.target.value });
+  $('lobby-role').onchange = e => net?.emit('setRole', e.target.value);
+  const sendChat = () => {
+    const v = $('chat-input').value.trim();
+    if (v) { net?.emit('chat', v); $('chat-input').value = ''; }
+  };
+  $('btn-chat-send').onclick = sendChat;
+  $('chat-input').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
+
+  // Pause / end
+  $('btn-pause').onclick = () => { if (game) { game.inputEnabled = false; game.unlockPointer(); $('modal-pause').classList.remove('hidden'); } };
+  $('btn-resume').onclick = () => { $('modal-pause').classList.add('hidden'); if (game) { game.inputEnabled = true; game.lockPointer(); } };
+  $('btn-pause-voice').onclick = toggleVoice;
+  $('btn-quit-match').onclick = () => {
+    destroyGame();
+    if (net) { net.emit('leaveRoom'); try { localStorage.removeItem('shadowEscape.session'); } catch {} room = null; }
+    refreshMenu(); show('screen-menu');
+  };
+  $('btn-end-menu').onclick = () => {
+    destroyGame();
+    if (net) { net.emit('leaveRoom'); try { localStorage.removeItem('shadowEscape.session'); } catch {} room = null; }
+    refreshMenu(); show('screen-menu');
+  };
+  const backToLobby = () => {
+    $('modal-end').classList.add('hidden');
+    destroyGame();
+    if (room?.hostId === myId) net?.emit('endGame');
+    renderLobby(); show('screen-lobby');
+  };
+  $('btn-end-lobby').onclick = backToLobby;
+  $('btn-end-again').onclick = () => {
+    $('modal-end').classList.add('hidden');
+    if (lastMatch.multiplayer) backToLobby();
+    else startGame({ seed: Math.floor(Math.random() * 1e9), mapId: lastMatch.mapId, monsterId: lastMatch.monsterId, players: lastMatch.players, multiplayer: false });
+  };
+
+  // Settings
+  $('set-quality').value = settings.quality;
+  $('set-volume').value = settings.volume;
+  $('set-sensitivity').value = settings.sensitivity;
+  $('set-fps').checked = settings.fpsMeter;
+  $('set-invert').checked = settings.invertY;
+  $('set-quality').onchange = e => { settings.quality = e.target.value; saveSettings(settings); toast('Graphics: ' + e.target.value + ' (applies next match)'); };
+  $('set-volume').oninput = e => { settings.volume = Number(e.target.value); saveSettings(settings); audio.init(); audio.setVolume(settings.volume); audio.beep(true); };
+  $('set-sensitivity').oninput = e => { settings.sensitivity = Number(e.target.value); saveSettings(settings); };
+  $('set-fps').onchange = e => { settings.fpsMeter = e.target.checked; saveSettings(settings); };
+  $('set-invert').onchange = e => { settings.invertY = e.target.checked; saveSettings(settings); };
+
+  // PWA install
+  window.addEventListener('beforeinstallprompt', e => {
+    e.preventDefault(); installPrompt = e;
+    $('btn-install').classList.remove('hidden');
+  });
+  $('btn-install').onclick = async () => {
+    if (!installPrompt) { toast('Use your browser menu → "Add to Home Screen" to install.'); return; }
+    installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') $('btn-install').classList.add('hidden');
+    installPrompt = null;
+  };
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW registration failed', e));
+  }
+
+  // Invite link / reconnect
+  const params = new URLSearchParams(location.search);
+  const inviteRoom = params.get('room');
+  if (inviteRoom) {
+    $('join-code').value = inviteRoom.toUpperCase();
+    show('screen-multi');
+    toast('🔑 Invite to room ' + inviteRoom.toUpperCase() + ' — enter your name and tap Join!');
+  } else {
+    try {
+      const session = JSON.parse(localStorage.getItem('shadowEscape.session') || 'null');
+      if (session?.code && session?.token && profile.name) {
+        joinFlow(() => net.emit('joinRoom', { code: session.code, name: profile.name, outfit: profile.outfit, token: session.token }));
+      }
+    } catch {}
+  }
+  console.log('SHADOW ESCAPE v' + VERSION + ' ready');
+}
+init();

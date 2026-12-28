@@ -1,0 +1,112 @@
+# 👁️ SHADOW ESCAPE V2.0
+
+A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
+1–6 players co-op (or one player as the monster) across 6 haunted maps, hunted by
+5 original monsters with distinct AI. Teen-safe: no gore, no gambling, opt-in voice.
+
+## ▶ Run it (one command)
+
+```bash
+npm install && npm start
+```
+
+Then open **http://localhost:3000** — on your phone use your computer's LAN IP
+(e.g. `http://192.168.1.5:3000`) or deploy it (below) and share the link.
+Windows: double-click `RUN.bat`. Mac/Linux: `./RUN.sh`.
+
+## 🎮 How to play
+
+Find all **keys/fuses** → solve the **puzzle terminal** → escape through the
+**green door** before the countdown ends. The monster hunts the whole time.
+
+- **PC:** WASD + mouse (click to lock), Shift run, C crouch, Space jump,
+  F flashlight, E interact (hold to revive), H medkit, Esc pause.
+- **Mobile:** left joystick, drag to look, USE/JUMP/CROUCH/RUN/LIGHT/HEAL buttons.
+  Landscape recommended; installable as a PWA (browser menu → Add to Home Screen).
+- **Multiplayer:** CREATE ROOM → share the 5-letter code / invite link.
+  Quick Match for instant public rooms. Reconnect automatically if you drop.
+- **Monster vs survivors:** in the lobby one player can pick "Play as the Monster".
+
+### Maps
+Abandoned Hospital · Haunted Forest (rain) · Abandoned School (keypad + note) ·
+Underground Laboratory · Abandoned Military Base (rain) · Ghost Town (rain)
+
+### Monsters
+- 🌑 **The Shadow** — vanishes in darkness; your flashlight beam reveals it.
+- 👣 **The Stalker** — hears footsteps; running draws it, crouching is quiet.
+- 🕷️ **The Crawler** — fast, low, slips through vents.
+- 👁️ **The Watcher** — detects movement from far, freezes while you look at it.
+- 👻 **The Phantom** — fake whisper sounds, teleports when unseen.
+
+All monsters patrol → investigate → chase → search, with A* navigation,
+line-of-sight detection, hiding-spot counterplay (lockers / under beds),
+downed + teammate revive, health/stamina/flashlight-battery systems.
+
+## 🏗️ Architecture
+
+```
+server/            Node + Express + Socket.IO
+  index.js         HTTP, /health, /api/leaderboard, socket events, voice signaling
+  rooms.js         rooms, codes, matchmaking, host migration, reconnect grace
+  persistence.js   in-memory by default; Mongo/Redis adapters (see below)
+public/
+  index.html       menu / lobby / HUD / modals
+  css/style.css    dark cinematic UI, touch controls, HUD
+  js/main.js       screens, lobby, chat, report/block, puzzles, progression UI
+  js/game.js       FPS controller, objectives, interactions, sync, touch input
+  js/world.js      procedural maps/props/doors/items, survivor & monster figures
+  js/monster.js    monster AI (detection, A*, abilities)
+  js/audio.js      synthesized Web Audio (ambience, heartbeat, growls, thunder…)
+  js/network.js    Socket.IO wrapper + opt-in WebRTC voice mesh
+  js/progression.js XP/levels/outfits/achievements (localStorage)
+  js/data.js       maps, monsters, outfits, quality presets
+  models/          drop licensed .glb here (see models/README.md)
+  sw.js + manifest.webmanifest   installable PWA, versioned cache
+test/socket-test.js  automated two-client multiplayer test
+```
+
+Gameplay is **host-authoritative**: the room host runs monster AI + objectives
+and broadcasts state; the server validates room rules and relays transforms.
+If the host drops, hosting migrates to another player automatically.
+
+## 💾 Persistence — honest status
+
+- **Default:** rooms + session leaderboard are **in-memory** (reset on server
+  restart); XP/levels/outfits/achievements are saved per-device in
+  **localStorage**. The leaderboard UI labels its scope accurately.
+- **MongoDB:** set `MONGODB_URI` and run `npm i mongodb` → scores/reports persist.
+- **Redis:** set `REDIS_URL` and run `npm i redis` → session store connects.
+- Without those env vars **no database is claimed or faked**.
+
+## 🎨 Assets — honest status
+
+All characters, monsters, props and textures are **original procedural
+Three.js geometry** generated in code — stylised, not licensed photorealistic
+models. A GLTFLoader hook is built in: drop licensed `models/monster.glb` /
+`models/player.glb` files into `public/models/` and they replace the
+procedural figures automatically. All audio is synthesized with Web Audio.
+
+## 🚀 Deploy (Render)
+
+A `render.yaml` blueprint is included. Create a new Render Web Service from
+this repo/folder: build `npm install`, start `npm start`, health check
+`/health`. Free tier sleeps when idle — first load after sleep can take ~1 min.
+
+## 🧪 Test
+
+```bash
+npm run check          # syntax-check every JS file
+PORT=3100 npm start &  # in another terminal:
+BASE=http://localhost:3100 npm test
+```
+
+The test verifies data integrity (6 maps / 5 monsters / every button wired),
+HTTP endpoints, and a full two-client flow: create room → join by code →
+chat/report → role conflict → ready → start → position sync → host state →
+action relay → score → disconnect/reconnect → quick match.
+
+## 🛡️ Safety
+
+Teen-safe content. Voice chat is **strictly opt-in** (mic requested only on
+tap), chat is profanity-filtered, and every player has **block/mute** and
+**report** controls in the lobby. No monetization.
