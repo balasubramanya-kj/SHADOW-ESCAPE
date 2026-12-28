@@ -1,7 +1,7 @@
 // SHADOW ESCAPE core gameplay: FPS controller, objectives, interactions,
 // host-authoritative monster/objectives, remote avatars, touch controls.
 import * as THREE from 'three';
-import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById } from './data.js';
+import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById } from './data.js';
 import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB } from './world.js';
 import { MonsterAI } from './monster.js';
 import { audio } from './audio.js';
@@ -17,12 +17,16 @@ export class Game {
     this.quality = QUALITY[this.settings.quality] || QUALITY.medium;
     this.monsterPlayer = this.players.find(p => p.role === 'monster') || null;
     this.isMonster = this.monsterPlayer?.id === this.myId;
+    this.modeId = this.modeId || 'classic';
+    this.mode = modeById(this.modeId);
     this.objectives = {
       keysCollected: 0, keysNeeded: this.map.keys, puzzleSolved: false,
+      mode: this.modeId, round: 1, score: 0, signalPhase: 0, defendTimer: 0,
+      npc: null, infected: [], votes: {}, traitorOut: false, sabotages: 0, hour: 0,
       escapeUnlocked: false, takenItems: [], doors: {}, barricades: {}, pushed: {}, timer: this.map.time,
       ended: false, endReason: '',
     };
-    this.stats = { keys: 0, revives: 0, downs: 0, puzzle: false, escaped: false, survived: 0, barricades: 0, bottles: 0, bandages: 0, pings: 0, emotes: 0, tasks: 0 };
+    this.stats = { keys: 0, revives: 0, downs: 0, puzzle: false, escaped: false, survived: 0, barricades: 0, bottles: 0, bandages: 0, pings: 0, emotes: 0, tasks: 0, round: 1, score: 0, infected: false, traitor: false };
     this.remotes = new Map();
     this.keys = {};
     this.inputEnabled = true;
@@ -62,6 +66,7 @@ export class Game {
       sanity: 100, noise: 0, noisePulse: 0, injury: 0, hideSpotId: null,
       inv: { battery: 1, bandage: 0, medkit: 0, bottle: 0, plank: 0 },
       torchMalfunction: 0, torchMalTimer: 18 + Math.random() * 30, whisperTimer: 8,
+      infected: false, infectTimer: 0, voteTarget: null, spectator: false,
     };
     if (this.isMonster) this.player.flashlight = false;
 
@@ -75,7 +80,18 @@ export class Game {
 
     // Monster
     this.difficulty = difficultyById(this.difficultyId);
-    this.monsterAI = new MonsterAI(this.monsterDef, this.world, { difficulty: this.difficultyId });
+    this.monsterAI = new MonsterAI(this.monsterDef, this.world, { difficulty: this.difficultyId, blind: this.modeId === 'silent' });
+    this.monster2AI = null; this.monster2Mesh = null; this.monster2Def = null;
+    if (this.modeId === 'double' && !this.monsterPlayer) {
+      const others = MONSTERS.filter(m => m.id !== this.monsterDef.id);
+      this.monster2Def = others[Math.floor(this.seed) % others.length];
+      this.monster2AI = new MonsterAI(this.monster2Def, this.world, { difficulty: this.difficultyId });
+      this.monster2AI.pos = { x: -map.size[0] / 2 + 6, z: -map.size[1] / 2 + 6 };
+      this.monster2Mesh = buildMonsterMesh(this.monster2Def);
+      this.scene.add(this.monster2Mesh);
+      if (this.isMonster) this.monster2Mesh.visible = false;
+    }
+    this.setupModeEntities();
     this.monsterMesh = buildMonsterMesh(this.monsterDef);
     this.scene.add(this.monsterMesh);
     if (this.isMonster) this.monsterMesh.visible = false;
@@ -127,6 +143,70 @@ export class Game {
 
   toast(msg) { this.callbacks.onToast?.(msg); }
 
+  setupModeEntities() {
+    const { map } = this;
+    this.npcMesh = null; this.companions = [];
+    if (this.modeId === 'rescue') {
+      const npc = { x: map.size[0] / 2 - 8, z: 0, state: 'waiting', hp: 60 };
+      if (this.isHost) this.objectives.npc = npc;
+      this.npcMesh = buildSurvivor(0xe8b93a);
+      this.npcMesh.position.set(npc.x, 0, npc.z);
+      const label = this.makeNameSprite('🆘 INJURED'); label.position.y = 2.25; this.npcMesh.add(label);
+      this.scene.add(this.npcMesh);
+    }
+    if (this.modeId === 'betrayal') {
+      const survivors = this.players.filter(pl => pl.role !== 'monster');
+      if (this.isHost && survivors.length > 1) {
+        const traitor = survivors[Math.floor(Math.random() * survivors.length)];
+        this.traitorId = traitor.id;
+        if (traitor.id === this.myId) this.becomeTraitor();
+        else this.net?.emit('action', { type: 'traitorReveal', to: traitor.id });
+      } else if (!this.net || survivors.length <= 1) {
+        // solo: two AI companions, one is the traitor
+        const names = ['Maya', 'Rohan'];
+        this.traitorNpc = Math.floor(Math.random() * 2);
+        names.forEach((name, i) => {
+          const mesh = buildSurvivor(i ? 0x3f6b3a : 0x9e2434);
+          const c = { id: 'npc' + i, name, mesh, x: this.world.spawn.x + 2 + i * 1.6, z: this.world.spawn.z + 1, yaw: 0, animT: i * 3, out: false, sabotageTimer: 35 + Math.random() * 30 };
+          mesh.position.set(c.x, 0, c.z);
+          const label = this.makeNameSprite(name); label.position.y = 2.25; mesh.add(label);
+          this.scene.add(mesh); this.companions.push(c);
+        });
+        this.toast('🗡️ One of your companions serves the monster. Watch for sabotage, vote with T.');
+      }
+    }
+    if (this.modeId === 'training') {
+      this.objectives.timer = 9999;
+      this.toast('🎓 Training: practice movement, flashlight (F), hiding, puzzle. The monster here cannot hurt you.');
+    }
+    if (this.modeId === 'silent') this.toast('🤫 It is BLIND. Crouch, avoid noise, throw bottles to mislead it.');
+    if (this.modeId === 'double' && this.monster2Def) this.toast(`👹👹 ${this.monsterDef.name} AND ${this.monster2Def.name} are hunting you.`);
+    if (this.modeId === 'infection') this.toast('🦠 If it catches you, you turn. Cure vials can save the infected.');
+    if (this.modeId === 'lastsignal') this.toast('📻 Collect radio parts, reach the terminal, send the signal, defend it.');
+    if (this.modeId === 'nightshift') this.toast('🌙 Night Shift: finish tasks each hour. It gets faster every hour.');
+    if (this.modeId === 'endless') this.toast('♾️ Endless Darkness: escape to start the next, harder round.');
+  }
+  becomeTraitor() {
+    this.stats.traitor = true; this.isTraitor = true;
+    this.toast('🗡️ YOU are the traitor. Sabotage with T near doors/puzzle. Do not get voted out!');
+  }
+  onRadioPart() { /* radio parts reuse key counter in lastsignal */ }
+  modeObjectiveText() {
+    const o = this.objectives;
+    switch (this.modeId) {
+      case 'nightshift': return o.escapeUnlocked ? '🏃 Shift over — ESCAPE!' : `🌙 Hour ${o.hour + 1}/4 · Tasks ${o.keysCollected}/${o.keysNeeded}${o.keysCollected >= o.keysNeeded ? ' · Solve terminal' : ''}`;
+      case 'silent': return o.escapeUnlocked ? '🏃 ESCAPE quietly!' : `🤫 Stay silent · Keys ${o.keysCollected}/${o.keysNeeded}`;
+      case 'double': return o.escapeUnlocked ? '🏃 ESCAPE — both are coming!' : `👹👹 Keys ${o.keysCollected}/${o.keysNeeded}`;
+      case 'rescue': return !o.npc || o.npc.state === 'waiting' ? '🆘 Find the injured survivor (yellow)' : o.npc.state === 'following' ? (o.escapeUnlocked ? '🏃 Escort them to the green door!' : `🆘 Escorting… keys ${o.keysCollected}/${o.keysNeeded}`) : '🆘 Survivor safe!';
+      case 'infection': return this.player.infected ? '🦠 You are INFECTED — hunt the survivors!' : o.escapeUnlocked ? '🏃 ESCAPE before you turn!' : `🦠 Keys ${o.keysCollected}/${o.keysNeeded} · cure vials save the turned`;
+      case 'lastsignal': return o.signalPhase === 0 ? `📻 Radio parts ${o.keysCollected}/${o.keysNeeded}` : o.signalPhase === 1 ? '📻 Send the signal at the terminal!' : o.signalPhase === 2 ? `📡 DEFEND the transmitter! ${Math.ceil(o.defendTimer)}s` : '🏃 Signal sent — ESCAPE!';
+      case 'endless': return `♾️ Round ${o.round} · Score ${o.score} · ${o.escapeUnlocked ? 'Reach the door!' : `Keys ${o.keysCollected}/${o.keysNeeded}`}`;
+      case 'betrayal': return this.isTraitor ? '🗡️ Sabotage them. Survive the vote.' : o.escapeUnlocked ? '🏃 ESCAPE!' : `🗡️ Keys ${o.keysCollected}/${o.keysNeeded} · T = vote`;
+      case 'training': return '🎓 Training — explore freely, no death here';
+      default: return null;
+    }
+  }
+
   bindInput() {
     const sig = { signal: this.abort.signal };
     const isTouch = 'ontouchstart' in window;
@@ -158,6 +238,9 @@ export class Game {
       if (e.code === 'KeyV') this.barricadeAction();
       if (e.code === 'KeyX') this.dropItem();
       if (e.code === 'KeyR') this.swapBattery();
+      if (e.code === 'KeyT') this.voteOrSabotage();
+      if (e.code === 'KeyU') this.useCure();
+      if (e.code === 'KeyY' && this.awaitVoteConfirm) this.confirmVote();
       if (e.code === 'Space') { this.pressJump(); e.preventDefault(); }
     }, sig);
     document.addEventListener('keyup', e => { this.keys[e.code] = false; }, sig);
@@ -354,6 +437,17 @@ export class Game {
       return bestDoor;
     }
     if (p.downed) return null;
+    if (p.infected) {
+      for (const r of this.remotes.values()) {
+        if (r.role !== 'monster' && !r.infected && !r.downed && !r.dead && !r.escaped && Math.hypot(r.x - p.x, r.z - p.z) < 2.2)
+          return { type: 'attack', label: 'Infect ' + r.name, target: r, x: r.x, z: r.z };
+      }
+      return null;
+    }
+    if (this.modeId === 'rescue' && this.objectives.npc?.state === 'waiting') {
+      const n = this.objectives.npc;
+      if (Math.hypot(n.x - p.x, n.z - p.z) < 2.8) return { type: 'rescue', label: 'Help Injured Survivor Up', x: n.x, z: n.z };
+    }
     // revive teammate
     for (const r of this.remotes.values()) {
       if (r.downed && !r.dead && Math.hypot(r.x - p.x, r.z - p.z) < 2.6) {
@@ -385,7 +479,7 @@ export class Game {
         if (p.attackCooldown > 0) return;
         p.attackCooldown = 1.6;
         audio.growl(2, 0); audio.jumpScare();
-        this.net?.emit('action', { type: 'monsterHit', targetId: it.target.id });
+        this.net?.emit('action', { type: 'monsterHit', targetId: it.target.id, infection: !!p.infected });
         this.stats.downs++;
         break;
       }
@@ -445,11 +539,26 @@ export class Game {
         break;
       }
       case 'escape': {
+        if (this.modeId === 'rescue' && this.objectives.escapeUnlocked) {
+          const n = this.objectives.npc;
+          if (!n || n.state !== 'following' || Math.hypot(n.x - this.world.escapePos.x, n.z - this.world.escapePos.z) > 7) {
+            this.toast('🆘 Not without the injured survivor! Bring them to the door.'); audio.locked(); break;
+          }
+          if (this.isHost) { n.state = 'safe'; this.broadcastHostState(); }
+        }
+        if (this.modeId === 'endless' && this.objectives.escapeUnlocked && this.isHost) { this.nextEndlessRound(); break; }
         if (!this.objectives.escapeUnlocked) {
           this.toast(this.objectives.puzzleSolved ? 'The door is unlocking…' : 'Escape door is locked. Solve the ' + this.map.puzzleName + ' first.');
           audio.locked(); break;
         }
         this.escapeSelf();
+        break;
+      }
+      case 'rescue': {
+        if (this.isHost) { this.objectives.npc.state = 'following'; this.broadcastHostState(); }
+        this.net?.emit('action', { type: 'rescue' });
+        this.toast('🆘 They are following you. Keep them alive and reach the exit together.');
+        audio.pickup();
         break;
       }
       case 'revive': break; // hold-to-revive handled in update
@@ -501,9 +610,33 @@ export class Game {
     audio.pickup();
   }
 
+  nextEndlessRound() {
+    const o = this.objectives;
+    o.round++; o.score += 300 + Math.ceil(o.timer);
+    o.keysCollected = 0; o.puzzleSolved = false; o.escapeUnlocked = false;
+    o.takenItems = o.takenItems.filter(id => !id.startsWith('key'));
+    o.timer = Math.max(180, this.map.time - o.round * 25);
+    this.world.resetItems();
+    for (const id of o.takenItems) this.world.takeItem(id);
+    this.world.setEscapeUnlocked(false);
+    this.monsterAI.speedMul *= 1.12;
+    if (this.monster2AI) this.monster2AI.speedMul *= 1.12;
+    this.stats.round = o.round; this.stats.score = o.score;
+    audio.sting(true);
+    this.toast(`♾️ Round ${o.round}! Faster monster, less time. Score ${o.score}`);
+    this.broadcastHostState();
+  }
   solvePuzzle() {
     if (this.objectives.puzzleSolved) return;
     this.objectives.puzzleSolved = true;
+    if (this.modeId === 'lastsignal' && this.objectives.signalPhase < 2) {
+      this.objectives.signalPhase = 2; this.objectives.defendTimer = 60;
+      this.objectives.puzzleSolved = false;
+      audio.sting(true);
+      this.toast('📡 SIGNAL SENT! Defend the transmitter for 60 seconds!');
+      this.broadcastHostState();
+      return;
+    }
     this.objectives.escapeUnlocked = true;
     this.world.setEscapeUnlocked(true);
     audio.sting(true);
@@ -525,7 +658,8 @@ export class Game {
 
   takeDamage(amount) {
     const p = this.player;
-    if (p.dead || p.escaped || p.downed || this.isMonster) return;
+    if (p.dead || p.escaped || p.downed || this.isMonster || p.infected) return;
+    if (this.modeId === 'training') { audio.hurt(); this.toast('🎓 Training: that would have hurt! Monster behaviour learned.'); p.sanity = Math.max(20, p.sanity - 10); return; }
     p.health -= amount;
     p.injury = Math.min(100, p.injury + amount * 0.9);
     p.sanity = Math.max(0, p.sanity - 22);
@@ -549,10 +683,126 @@ export class Game {
       }
       this.net?.emit('action', { type: 'downed' });
       this.sendPlayerState();
+      if (this.modeId === 'infection' && !solo) {
+        setTimeout(() => { if (!this.destroyed && p.downed && !p.dead) this.turnInfected(); }, 8000);
+        this.toast('🦠 Infection spreading… a cure vial can still save you!');
+      }
+      if (this.modeId === 'infection' && solo) {
+        p.infectTimer = 75;
+        this.toast('🦠 You are infected! Escape or find a cure within 75s!');
+      }
       if (this.isHost) this.checkEndConditions();
     }
   }
 
+  turnInfected() {
+    const p = this.player;
+    p.infected = true; p.downed = false; p.dead = false; p.health = 80; p.injury = 0; p.flashlight = false;
+    this.stats.infected = true;
+    audio.jumpScare();
+    this.toast('🦠 YOU TURNED. Hunt your former teammates. (Cure vial + U can save you)');
+    this.net?.emit('action', { type: 'infect', targetId: this.myId });
+    this.sendPlayerState();
+  }
+  useCure() {
+    const p = this.player;
+    if ((p.inv.cure || 0) <= 0) { this.toast('No cure vials.'); return; }
+    // cure nearby infected teammate first, else self
+    for (const r of this.remotes.values()) {
+      if (r.infected && Math.hypot(r.x - p.x, r.z - p.z) < 3) {
+        p.inv.cure--;
+        this.net?.emit('action', { type: 'cure', targetId: r.id });
+        this.toast('💉 Cure used on ' + r.name + '!');
+        audio.pickup(); return;
+      }
+    }
+    if (p.infected || p.infectTimer > 0) {
+      p.inv.cure--; p.infected = false; p.infectTimer = 0; p.health = Math.max(p.health, 55);
+      this.toast('💉 Cured! You are human again.');
+      audio.pickup(); this.sendPlayerState();
+    } else this.toast('No infection to cure nearby.');
+  }
+  voteOrSabotage() {
+    const p = this.player;
+    if (this.modeId !== 'betrayal' || p.dead || p.escaped) { this.toast('Voting is only in Betrayal Night.'); return; }
+    if (this.isTraitor) {
+      const door = this.nearestDoor(4);
+      const nearPuzzle = Math.hypot(this.world.puzzlePos.x - p.x, this.world.puzzlePos.z - p.z) < 4;
+      if (nearPuzzle && this.objectives.keysCollected > 0) {
+        this.net?.emit('action', { type: 'sabotage', kind: 'keys' });
+        if (this.isHost) this.applySabotage('keys');
+        this.toast('🗡️ Sabotage: a key has gone missing…');
+      } else if (door) {
+        this.net?.emit('action', { type: 'sabotage', kind: 'door', doorId: door.id });
+        if (this.isHost) this.applySabotage('door', door.id);
+        this.toast('🗡️ Sabotage: door opened for the monster.');
+      } else this.toast('🗡️ Sabotage near a door or the puzzle terminal (T).');
+      return;
+    }
+    // cycle vote target
+    const candidates = this.companions.length
+      ? this.companions.filter(c => !c.out).map(c => ({ id: c.id, name: c.name }))
+      : this.players.filter(pl => pl.id !== this.myId && pl.role !== 'monster').map(pl => ({ id: pl.id, name: pl.name }));
+    if (!candidates.length) { this.toast('Nobody to vote for.'); return; }
+    const idx = candidates.findIndex(c => c.id === p.voteTarget);
+    const next = candidates[(idx + 1) % candidates.length];
+    p.voteTarget = next.id;
+    this.toast(`🗳️ Vote: ${next.name} — press T again to change, Y to confirm.`);
+    this.awaitVoteConfirm = true;
+  }
+  confirmVote() {
+    const p = this.player;
+    if (!p.voteTarget) return;
+    const target = p.voteTarget; p.voteTarget = null; this.awaitVoteConfirm = false;
+    if (this.companions.length) {
+      const c = this.companions.find(x => x.id === target);
+      if (!c) return;
+      c.out = true; c.mesh.visible = false;
+      if (this.companions.indexOf(c) === this.traitorNpc) {
+        this.objectives.traitorOut = true;
+        this.toast(`✅ ${c.name} WAS the traitor! Sabotage stops. Now escape!`);
+        audio.sting(true);
+      } else this.toast(`😔 ${c.name} was innocent and left. The traitor is still here…`);
+      return;
+    }
+    this.net?.emit('action', { type: 'vote', targetId: target });
+    if (this.isHost) this.applyVote(this.myId, target);
+    this.toast('🗳️ Vote cast.');
+  }
+  applyVote(voterId, targetId) {
+    this.objectives.votes[voterId] = targetId;
+    const counts = {};
+    for (const t of Object.values(this.objectives.votes)) counts[t] = (counts[t] || 0) + 1;
+    const alive = this.players.filter(pl => pl.role !== 'monster').length;
+    for (const [tid, n] of Object.entries(counts)) {
+      if (n > alive / 2) {
+        if (tid === this.traitorId) {
+          this.objectives.traitorOut = true;
+          this.toast('✅ The traitor was voted out! Sabotage stops.');
+          this.net?.emit('action', { type: 'traitorReveal', to: tid, votedOut: true });
+          if (tid === this.myId) { this.isTraitor = false; this.player.spectator = true; }
+        } else this.toast('😔 An innocent was voted out… the traitor smiles.');
+        this.objectives.votes = {};
+        this.broadcastHostState();
+      }
+    }
+  }
+  applySabotage(kind, doorId) {
+    this.objectives.sabotages++;
+    if (kind === 'keys' && this.objectives.keysCollected > 0) {
+      this.objectives.keysCollected--;
+      const idx = this.objectives.takenItems.findIndex(id => id.startsWith('key'));
+      if (idx >= 0) { const [id] = this.objectives.takenItems.splice(idx, 1); const it = this.world.itemMeshes.get(id); if (it) { it.taken = false; it.mesh.visible = true; it.glow.visible = true; } }
+      this.toast('⚠️ A key has gone missing! Someone sabotaged you…');
+    }
+    if (kind === 'door' && doorId) {
+      const door = this.world.doors.find(d => d.id === doorId);
+      if (door) { door.target = 1; this.objectives.doors[doorId] = 1; this.world.setBarricade(doorId, 0); this.objectives.barricades[doorId] = 0; }
+      this.toast('⚠️ A door opened by itself… sabotage?');
+    }
+    audio.growl(10, 0);
+    this.broadcastHostState();
+  }
   reviveSelf() {
     const p = this.player;
     if (!p.downed) return;
@@ -575,6 +825,7 @@ export class Game {
     if (!this.isHost || !this.net) return;
     this.net.emit('hostState', {
       monster: this.monsterPlayer ? null : this.monsterAI.serialize(),
+      monster2: this.monster2AI ? this.monster2AI.serialize() : null,
       objectives: { ...this.objectives },
     });
   }
@@ -587,6 +838,7 @@ export class Game {
   applyHostState(s) {
     if (!s) return;
     if (s.monster && !this.monsterPlayer) this.monsterAI.applyState(s.monster);
+    if (s.monster2 && this.monster2AI) this.monster2AI.applyState(s.monster2);
     if (s.objectives) {
       const prevUnlocked = this.objectives.escapeUnlocked;
       this.objectives = { ...this.objectives, ...s.objectives };
@@ -625,7 +877,7 @@ export class Game {
         if (a.targetId === this.myId) this.reviveSelf();
         break;
       case 'monsterHit':
-        if (a.targetId === this.myId) this.takeDamage(40);
+        if (a.targetId === this.myId) this.takeDamage(a.infection ? 55 : 40);
         break;
       case 'escape':
         this.toast(`${a.fromName || 'A teammate'} escaped!`);
@@ -650,6 +902,27 @@ export class Game {
         break;
       case 'push':
         if (this.isHost) this.applyPush(a.itemId, a.dx, a.dz);
+        break;
+      case 'rescue':
+        if (this.isHost && this.objectives.npc) { this.objectives.npc.state = 'following'; this.broadcastHostState(); }
+        this.toast('🆘 Injured survivor is being escorted!');
+        break;
+      case 'infect':
+        if (a.targetId === this.myId && !this.player.infected) this.turnInfected();
+        else this.toast('🦠 ' + (a.fromName || 'A teammate') + ' turned infected!');
+        break;
+      case 'cure':
+        if (a.targetId === this.myId) { this.player.infected = false; this.player.infectTimer = 0; this.player.health = Math.max(this.player.health, 55); this.toast('💉 A teammate cured you!'); this.sendPlayerState(); }
+        break;
+      case 'vote':
+        if (this.isHost) this.applyVote(a.from, a.targetId);
+        break;
+      case 'sabotage':
+        if (this.isHost) this.applySabotage(a.kind, a.doorId);
+        break;
+      case 'traitorReveal':
+        if (a.to === this.myId && a.votedOut) { this.isTraitor = false; this.player.spectator = true; this.toast('🗳️ You were voted out. Spectating.'); }
+        else if (a.to === this.myId) this.becomeTraitor();
         break;
       case 'pickupDenied':
         if (a.to === this.myId) this.toast('🎒 Inventory full — item left behind.');
@@ -694,7 +967,7 @@ export class Game {
       const surv = this.survivorStates();
       xp = 40 + this.stats.downs * 35 + (reason !== 'escaped' ? 80 : 0);
     } else {
-      xp = 30 + this.stats.keys * 25 + this.stats.revives * 40 + (this.stats.puzzle ? 50 : 0) +
+      xp = 30 + (this.objectives.score || 0) / 4 + this.stats.keys * 25 + this.stats.revives * 40 + (this.stats.puzzle ? 50 : 0) +
         (this.stats.escaped ? 150 : 0) + Math.min(60, Math.floor(survived / 10));
     }
     audio.setTension(0);
@@ -709,6 +982,7 @@ export class Game {
     if (this.player.escaped) return 'You escaped! Waiting for your team…';
     if (this.player.dead) return 'You were caught. Spectating…';
     if (this.player.downed) return 'DOWN! Wait for a teammate to revive you.';
+    const mt = this.modeObjectiveText(); if (mt) return mt;
     if (o.escapeUnlocked) return '🏃 ESCAPE! Reach the green door!';
     if (o.keysCollected < o.keysNeeded) return `Find ${this.map.puzzle === 'sequence' ? 'fuses' : 'keys'}: ${o.keysCollected}/${o.keysNeeded}`;
     return `Solve the ${this.map.puzzleName} (marked terminal)`;
@@ -737,6 +1011,7 @@ export class Game {
 
     let speed = p.downed ? 1.1 : p.crouch ? 2.2 : p.running ? (this.isMonster ? 6.4 : 6.8) : (this.isMonster ? 4.6 : 4.2);
     if (!this.isMonster) speed *= 1 - (p.injury / 100) * 0.38; // limp
+    if (p.infected) speed = Math.max(speed, 5.6);
     if (p.sanity < 30) speed *= 0.92; // low sanity: slower, shaky
     if (p.hidden) speed = 0;
     const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
@@ -845,6 +1120,13 @@ export class Game {
         if (r.role !== 'monster') playersForAI.push({ id: r.id, x: r.x, z: r.z, yaw: r.yaw, crouch: r.crouch, hidden: r.hidden, running: r.running, moving: r.moving, flashlight: r.flashlight, downed: r.downed, dead: r.dead, escaped: r.escaped });
       }
       const victim = this.monsterAI.update(dt, playersForAI);
+      if (this.monster2AI) {
+        const v2 = this.monster2AI.update(dt, playersForAI);
+        if (v2) {
+          if (v2.id === this.myId) this.takeDamage(30);
+          else this.net?.emit('action', { type: 'monsterHit', targetId: v2.id });
+        }
+      }
       for (const door of this.world.doors) {
         const dDist = Math.hypot(door.x - this.monsterAI.pos.x, door.z - this.monsterAI.pos.z);
         if (door.barricadeHp > 0 && dDist < 2.1) {
@@ -872,6 +1154,12 @@ export class Game {
       }
     }
     const mp = this.monsterPos();
+    if (this.monster2Mesh && this.monster2AI) {
+      const s2 = this.monster2AI.serialize();
+      this.monster2Mesh.position.set(s2.x, 0, s2.z);
+      this.monster2Mesh.rotation.y = s2.yaw;
+      animateFigure(this.monster2Mesh, this.elapsed + 2, s2.speed || 0);
+    }
     if (!this.isMonster) {
       this.monsterMesh.position.set(mp.x, 0, mp.z);
       this.monsterMesh.rotation.y = mp.yaw;
@@ -963,6 +1251,67 @@ export class Game {
       if (this.thunderTimer <= 0) { this.thunderTimer = 9 + Math.random() * 16; audio.thunder(); }
     }
 
+    // ---- mode systems ----
+    if (!this.objectives.ended) {
+      const o = this.objectives;
+      if (this.modeId === 'nightshift' && this.isHost) {
+        const hour = Math.min(3, Math.floor(this.elapsed / 75));
+        if (hour !== o.hour) { o.hour = hour; this.monsterAI.speedMul *= 1.14; audio.thunder(); this.toast(`🌙 Hour ${hour + 1} of the shift… it is faster now.`); this.broadcastHostState(); }
+      }
+      if (this.modeId === 'lastsignal' && o.signalPhase === 0 && o.keysCollected >= o.keysNeeded) o.signalPhase = 1;
+      if (this.modeId === 'lastsignal' && o.signalPhase === 2 && this.isHost) {
+        const nearTerminal = Math.hypot(p.x - this.world.puzzlePos.x, p.z - this.world.puzzlePos.z) < 9 ||
+          [...this.remotes.values()].some(r => Math.hypot(r.x - this.world.puzzlePos.x, r.z - this.world.puzzlePos.z) < 9);
+        o.defendTimer -= dt * (nearTerminal ? 1 : 0.35);
+        if (o.defendTimer <= 0) {
+          o.signalPhase = 3; o.puzzleSolved = true; o.escapeUnlocked = true;
+          this.world.setEscapeUnlocked(true);
+          audio.sting(true); this.toast('📡 Rescue is coming — ESCAPE DOOR OPEN!');
+        }
+        this.broadcastHostState();
+      }
+      if (this.modeId === 'rescue' && o.npc) {
+        if (this.isHost && o.npc.state === 'following') {
+          // follow nearest living survivor
+          const targets = [{ x: p.x, z: p.z }, ...[...this.remotes.values()].filter(r => !r.dead && !r.escaped).map(r => ({ x: r.x, z: r.z }))];
+          targets.sort((a, b) => Math.hypot(a.x - o.npc.x, a.z - o.npc.z) - Math.hypot(b.x - o.npc.x, b.z - o.npc.z));
+          const t = targets[0];
+          const d = Math.hypot(t.x - o.npc.x, t.z - o.npc.z);
+          const mDist = Math.hypot(mp.x - o.npc.x, mp.z - o.npc.z);
+          if (d > 2.2 && mDist > 5) { o.npc.x += (t.x - o.npc.x) / d * 3.1 * dt; o.npc.z += (t.z - o.npc.z) / d * 3.1 * dt; }
+          const pos = { x: o.npc.x, z: o.npc.z }; this.world.collide(pos, 0.42); o.npc.x = pos.x; o.npc.z = pos.z;
+        }
+        if (this.npcMesh) {
+          this.npcMesh.position.set(o.npc.x, 0, o.npc.z);
+          animateFigure(this.npcMesh, this.elapsed, o.npc.state === 'following' ? 0.7 : 0, false, o.npc.state === 'waiting');
+          this.npcMesh.visible = o.npc.state !== 'safe';
+        }
+      }
+      // solo betrayal companions follow + traitor sabotage
+      for (const c of this.companions || []) {
+        if (c.out) continue;
+        const d = Math.hypot(p.x - c.x, p.z - c.z);
+        if (d > 3) { c.x += (p.x - c.x) / d * 3.6 * dt; c.z += (p.z - c.z) / d * 3.6 * dt; }
+        const pos = { x: c.x, z: c.z }; this.world.collide(pos, 0.42); c.x = pos.x; c.z = pos.z;
+        c.mesh.position.set(c.x, 0, c.z);
+        c.mesh.rotation.y = Math.atan2(-(p.x - c.x), -(p.z - c.z));
+        c.animT += dt; animateFigure(c.mesh, c.animT, d > 3 ? 0.9 : 0);
+        if (this.companions.indexOf(c) === this.traitorNpc && !o.traitorOut) {
+          c.sabotageTimer -= dt;
+          if (c.sabotageTimer <= 0) {
+            c.sabotageTimer = 45 + Math.random() * 35;
+            if (o.keysCollected > 0 && Math.random() < 0.6) this.applySabotage('keys');
+            else { const door = this.world.doors[Math.floor(Math.random() * this.world.doors.length)]; if (door) this.applySabotage('door', door.id); }
+          }
+        }
+      }
+      if (p.infectTimer > 0 && !p.infected) {
+        p.infectTimer -= dt;
+        if (p.infectTimer <= 0) { p.dead = true; this.endMatch('caught'); }
+      }
+      if (this.modeId === 'training') { o.timer = 9999; if (p.health < 100) p.health = 100; }
+    }
+
     // networking sync
     this.syncTimer -= dt;
     if (this.net && this.syncTimer <= 0) {
@@ -998,7 +1347,7 @@ export class Game {
         isMonster: this.isMonster, escaped: p.escaped, dead: p.dead,
         sanity: Math.round(p.sanity), noise: p.noise, injury: Math.round(p.injury),
         inv: { ...p.inv }, invUsed: this.invUsed(), invSlots: INVENTORY_SLOTS,
-        torchMalfunction: p.torchMalfunction > 0, difficulty: this.difficulty.label,
+        torchMalfunction: p.torchMalfunction > 0, difficulty: this.difficulty.label, mode: this.mode.name, infected: p.infected,
       });
     }
 

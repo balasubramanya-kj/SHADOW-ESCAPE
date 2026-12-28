@@ -1,5 +1,5 @@
 // SHADOW ESCAPE V2.0 — UI, menus, lobby, progression screens, puzzle modals.
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, personalityOf, mapById, monsterById } from './data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, modeById, personalityOf, mapById, monsterById } from './data.js';
 import { loadProfile, saveProfile, loadSettings, saveSettings, levelProgress, applyMatchResult, isOutfitUnlocked } from './progression.js';
 import { Net, VoiceChat } from './network.js';
 import { Game } from './game.js';
@@ -8,7 +8,7 @@ import { audio } from './audio.js';
 const $ = id => document.getElementById(id);
 const profile = loadProfile();
 const settings = loadSettings();
-let selectedMap = 'hospital', selectedMonster = 'shadow', selectedDifficulty = 'normal';
+let selectedMap = 'hospital', selectedMonster = 'shadow', selectedDifficulty = 'normal', selectedMode = 'classic';
 let net = null, room = null, myId = null, myToken = null;
 let game = null, voice = null, readyState = false, lastMatch = null;
 let rotateDismissed = false, installPrompt = null;
@@ -36,6 +36,11 @@ function refreshMenu() {
 
 // ---------- Setup screen ----------
 function renderSetup() {
+  $('mode-grid').innerHTML = MODES.map(m => `
+    <button class="card ${m.id === selectedMode ? 'selected' : ''}" data-mode="${m.id}">
+      <div class="icon">${m.icon}</div><div class="cname">${m.name}</div><div class="cdesc">${m.desc}</div>
+    </button>`).join('');
+  document.querySelectorAll('[data-mode]').forEach(el => el.onclick = () => { selectedMode = el.dataset.mode; renderSetup(); });
   $('map-grid').innerHTML = MAPS.map(m => `
     <button class="card ${m.id === selectedMap ? 'selected' : ''}" data-map="${m.id}">
       <div class="icon">${m.icon}</div><div class="cname">${m.name}</div>
@@ -132,7 +137,7 @@ function onJoined(d) {
   if (d.reconnected && room.state === 'playing') {
     toast('🔁 Reconnected to your match!');
     startGame({
-      seed: room.seed, mapId: room.settings.map, monsterId: room.settings.monster, difficultyId: room.settings.difficulty || 'normal',
+      seed: room.seed, mapId: room.settings.map, monsterId: room.settings.monster, difficultyId: room.settings.difficulty || 'normal', modeId: room.settings.mode || 'classic',
       players: room.players, initialHostState: d.lastHostState, initialPlayerStates: d.playerStates,
     });
   } else {
@@ -152,7 +157,7 @@ function onRoomState(r) {
 }
 function onGameStarted(d) {
   room = d.room;
-  startGame({ seed: d.seed, mapId: d.settings.map, monsterId: d.settings.monster, difficultyId: d.settings.difficulty || 'normal', players: d.room.players });
+  startGame({ seed: d.seed, mapId: d.settings.map, monsterId: d.settings.monster, difficultyId: d.settings.difficulty || 'normal', modeId: d.settings.mode || 'classic', players: d.room.players });
 }
 function renderLobby() {
   if (!room) return;
@@ -181,6 +186,8 @@ function renderLobby() {
   $('lobby-monster').value = room.settings.monster;
   $('lobby-difficulty').value = room.settings.difficulty || 'normal';
   $('lobby-difficulty').disabled = !isHost;
+  $('lobby-mode').value = room.settings.mode || 'classic';
+  $('lobby-mode').disabled = !isHost;
   $('lobby-map').disabled = !isHost;
   $('lobby-monster').disabled = !isHost;
   const me = room.players.find(p => p.id === myId);
@@ -245,18 +252,18 @@ function destroyGame() {
   $('modal-end').classList.add('hidden');
   $('modal-pause').classList.add('hidden');
 }
-function startGame({ seed, mapId, monsterId, difficultyId = 'normal', players, initialHostState = null, initialPlayerStates = null, multiplayer = true }) {
+function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = 'classic', players, initialHostState = null, initialPlayerStates = null, multiplayer = true }) {
   destroyGame();
   $('loader').classList.remove('hidden');
   $('loader-text').textContent = 'Entering ' + mapById(mapId).name + '…';
   show('screen-game');
-  lastMatch = { seed, mapId, monsterId, difficultyId, players, multiplayer };
+  lastMatch = { seed, mapId, monsterId, difficultyId, modeId, players, multiplayer };
   // let loader paint before heavy world build
   setTimeout(() => {
     try {
       game = new Game({
         container: $('game-container'),
-        map: mapById(mapId), monsterDef: monsterById(monsterId), seed, difficultyId,
+        map: mapById(mapId), monsterDef: monsterById(monsterId), seed, difficultyId, modeId,
         settings, outfit: profile.outfit,
         isHost: multiplayer ? room?.hostId === myId : true,
         myId: multiplayer ? myId : 'solo',
@@ -330,7 +337,7 @@ function onMatchEnd(result) {
   $('end-title').textContent = result.isMonster
     ? (result.reason === 'escaped' ? 'They Escaped…' : '👹 The Monster Wins!')
     : result.escaped ? '🎉 You Escaped!' : result.reason === 'time' ? '⏰ Time Ran Out' : '💀 It Caught You';
-  $('end-desc').textContent = `${map.name} · ${monster.name} · survived ${result.stats.survived}s`;
+  $('end-desc').textContent = `${modeById(lastMatch.modeId).name} · ${map.name} · ${monster.name} · survived ${result.stats.survived}s`;
   $('end-stats').innerHTML = [
     ['+' + result.xp, 'XP earned'], [result.stats.keys, 'Keys'], [result.stats.revives, 'Revives'],
     [levelProgress(profile).level, 'Level'],
@@ -435,6 +442,7 @@ function init() {
   renderSetup();
   $('lobby-map').innerHTML = MAPS.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
   $('lobby-monster').innerHTML = MONSTERS.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
+  $('lobby-mode').innerHTML = MODES.map(m => `<option value="${m.id}">${m.icon} ${m.name}</option>`).join('');
   $('player-name').addEventListener('change', playerName);
 
   document.querySelectorAll('[data-back]').forEach(btn => btn.onclick = () => { refreshMenu(); show('screen-menu'); });
@@ -455,10 +463,16 @@ function init() {
   };
   $('btn-start-solo').onclick = () => {
     audio.init();
+    if (selectedMode === 'nightmare') {
+      selectedMap = MAPS[Math.floor(Math.random() * MAPS.length)].id;
+      selectedMonster = MONSTERS[Math.floor(Math.random() * MONSTERS.length)].id;
+      selectedDifficulty = ['normal','hard','nightmare'][Math.floor(Math.random() * 3)];
+      toast(`🎲 Random Nightmare: ${mapById(selectedMap).name} · ${monsterById(selectedMonster).name} · ${selectedDifficulty}`);
+    }
     startGame({
       seed: Math.floor(Math.random() * 1e9), mapId: selectedMap, monsterId: selectedMonster,
       players: [{ id: 'solo', name: playerName(), outfit: profile.outfit, role: 'survivor' }],
-      difficultyId: selectedDifficulty, multiplayer: false,
+      difficultyId: selectedDifficulty, modeId: selectedMode, multiplayer: false,
     });
   };
 
@@ -489,6 +503,7 @@ function init() {
   $('lobby-map').onchange = e => net?.emit('updateSettings', { map: e.target.value });
   $('lobby-monster').onchange = e => net?.emit('updateSettings', { monster: e.target.value });
   $('lobby-difficulty').onchange = e => net?.emit('updateSettings', { difficulty: e.target.value });
+  $('lobby-mode').onchange = e => net?.emit('updateSettings', { mode: e.target.value });
   $('lobby-role').onchange = e => net?.emit('setRole', e.target.value);
   const sendChat = () => {
     const v = $('chat-input').value.trim();
@@ -521,7 +536,7 @@ function init() {
   $('btn-end-again').onclick = () => {
     $('modal-end').classList.add('hidden');
     if (lastMatch.multiplayer) backToLobby();
-    else startGame({ seed: Math.floor(Math.random() * 1e9), mapId: lastMatch.mapId, monsterId: lastMatch.monsterId, difficultyId: lastMatch.difficultyId, players: lastMatch.players, multiplayer: false });
+    else startGame({ seed: Math.floor(Math.random() * 1e9), mapId: lastMatch.mapId, monsterId: lastMatch.monsterId, difficultyId: lastMatch.difficultyId, modeId: lastMatch.modeId, players: lastMatch.players, multiplayer: false });
   };
 
   // Settings

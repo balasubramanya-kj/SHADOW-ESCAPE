@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.1 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.2 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.1.0">
+<link rel="stylesheet" href="css/style.css?v=2.2.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -44,7 +44,7 @@
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.1.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.2.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -52,6 +52,8 @@
 <section id="screen-setup" class="screen">
   <div class="panel wide">
     <h2 id="setup-title">Choose Your Nightmare</h2>
+    <h3>Game Mode</h3>
+    <div id="mode-grid" class="card-grid"></div>
     <h3>Map</h3>
     <div id="map-grid" class="card-grid"></div>
     <h3>Monster</h3>
@@ -93,6 +95,7 @@
     <div class="lobby-settings">
       <label>Map <select id="lobby-map"></select></label>
       <label>Monster <select id="lobby-monster"></select></label>
+      <label>Game Mode <select id="lobby-mode"></select></label>
       <label>AI Difficulty <select id="lobby-difficulty">
         <option value="easy">Easy</option><option value="normal" selected>Normal</option>
         <option value="hard">Hard</option><option value="nightmare">Nightmare</option>
@@ -273,6 +276,6 @@
 <div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
 <div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
 
-<script type="module" src="js/main.js?v=2.1.0"></script>
+<script type="module" src="js/main.js?v=2.2.0"></script>
 </body>
 </html>

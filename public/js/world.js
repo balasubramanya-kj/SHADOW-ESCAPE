@@ -117,7 +117,7 @@ export function animateFigure(grp, t, speedFactor, crouch = false, downed = fals
 export function buildWorld(scene, map, seed, quality) {
   const rng = mulberry32(map.seed * 100000 + (seed % 100000));
   const [W, D] = map.size;
-  const outdoor = map.weather === 'rain';
+  const outdoor = ['rain','snow','storm'].includes(map.weather);
   const group = new THREE.Group(); scene.add(group);
   const colliders = [];      // {minX,maxX,minZ,maxZ, door?}
   const wallColliders = [];  // for line-of-sight
@@ -227,7 +227,7 @@ export function buildWorld(scene, map, seed, quality) {
   const puzzlePos = { x: W / 2 - 5, z: D / 2 - 5 };
 
   // Props scattered (avoid spawn / escape / puzzle corners)
-  const propColors = { bed: 0x9aa4ae, desk: 0x7a5c3e, crate: 0x6b5a40, tree: 0x2e4a2a, house: 0x8a7a66 };
+  const propColors = { bed: 0x9aa4ae, desk: 0x7a5c3e, crate: 0x6b5a40, tree: 0x2e4a2a, house: 0x8a7a66, train: 0x4a5a6a, ride: 0x7d4a6a, tank: 0x3a6a72, cell: 0x555c63 };
   const clearOf = (x, z, r) => Math.hypot(x - spawn.x, z - spawn.z) > r && Math.hypot(x - escapePos.x, z - escapePos.z) > r && Math.hypot(x - puzzlePos.x, z - puzzlePos.z) > r;
   const propCount = 46;
   for (let i = 0; i < propCount; i++) {
@@ -253,6 +253,28 @@ export function buildWorld(scene, map, seed, quality) {
     } else if (map.prop === 'desk') {
       addBox(x, z, 1.7, 0.85, 0.78, propColors.desk, { ry });
       addBox(x, z, 0.5, 0.5, 0.5, 0x3a4a5a, { ry, y: 1.05, noCollide: true });
+    } else if (map.prop === 'train') {
+      addBox(x, z, 5.2, 2.0, 2.6, propColors.train, { ry, metal: .55, rough: .4 });
+      addBox(x, z, 5.3, 2.1, 0.5, 0xe8c93a, { ry, y: 2.35, noCollide: true, emissive: 0x443a00 });
+      for (let wI = -2; wI <= 2; wI++) addBox(x + (ry ? 1.02 : wI * 1.05), z + (ry ? wI * 1.05 : 1.02), ry ? .06 : .8, ry ? .8 : .06, .8, 0x10161c, { y: 1.7, noCollide: true, emissive: 0x9fd8ff, emissiveIntensity: rng() < .25 ? .5 : .04 });
+    } else if (map.prop === 'ride') {
+      addBox(x, z, 1.6, 1.6, 2.8, propColors.ride, { ry });
+      const arm = addBox(x, z, 3.4, 0.22, 0.22, 0xe8b93a, { y: 3.1, noCollide: true, emissive: 0x554400 });
+      arm.rotation.z = rng() * 0.7 - 0.35;
+      addBox(x - 1.6, z, .7, .7, .9, 0xe23b4e, { y: 2.4, noCollide: true, emissive: 0x550000 });
+      addBox(x + 1.6, z, .7, .7, .9, 0x3b82e2, { y: 3.6, noCollide: true, emissive: 0x001a55 });
+    } else if (map.prop === 'tank') {
+      const tank = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 2.7, 14),
+        new THREE.MeshStandardMaterial({ color: 0x9fd8e8, transparent: true, opacity: .38, roughness: .15, metalness: .1 }));
+      tank.position.set(x, 1.45, z); group.add(tank);
+      addBox(x, z, 1.7, 1.7, 0.25, propColors.tank, { y: .12, metal: .6, rough: .35 });
+      const blob = new THREE.Mesh(new THREE.CapsuleGeometry(.3,.8,4,8), new THREE.MeshStandardMaterial({ color: 0x1c2a30, roughness: .9 }));
+      blob.position.set(x, 1.3, z); group.add(blob);
+      colliders.push({ minX: x - .95, maxX: x + .95, minZ: z - .95, maxZ: z + .95 });
+    } else if (map.prop === 'cell') {
+      addBox(x, z, 2.6, 0.25, 3.0, propColors.cell, { ry, metal: .6, rough: .45 });
+      for (let bI = -3; bI <= 3; bI++) addBox(x + (ry ? 0.3 : bI * .36), z + (ry ? bI * .36 : 0.3), .07, .07, 2.9, 0x2c3138, { y: 1.45, noCollide: true, metal: .8, rough: .3 });
+      if (hideSpots.filter(h => h.type === 'bed').length < 4) { addBox(x, z + 1.2, 1.0, 2.0, .5, 0x5a6472, {}); hideSpots.push({ id: 'cellbed' + i, type: 'bed', x, z: z + 1.2 }); }
     } else {
       const s = 0.9 + rng() * 0.8;
       addBox(x, z, s, s, s, propColors.crate, { ry: rng() * 0.6 });
@@ -395,6 +417,14 @@ export function buildWorld(scene, map, seed, quality) {
       pl.rotation.z = 0.5; g.add(pl); return g;
     });
   }
+  for (let i = 0; i < 3; i++) {
+    addItem('cure' + i, 'cure', 'Pick up Cure', () => {
+      const g = new THREE.Group();
+      const vial = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.36, 9),
+        new THREE.MeshStandardMaterial({ color: 0x57e8d8, emissive: 0x0a4440, roughness: .25 }));
+      g.add(vial); return g;
+    });
+  }
   // Note with keypad code (code maps) near spawn area but not at spawn
   let code = null;
   if (map.puzzle === 'code') {
@@ -416,7 +446,7 @@ export function buildWorld(scene, map, seed, quality) {
   }
   pGeo.setAttribute('position', new THREE.Float32BufferAttribute(pPos, 3));
   const particles = new THREE.Points(pGeo, new THREE.PointsMaterial({
-    color: outdoor ? 0xaac8e8 : 0xcfc4a8, size: outdoor ? 0.09 : 0.045, transparent: true, opacity: outdoor ? 0.65 : 0.5,
+    color: map.weather === 'snow' ? 0xffffff : outdoor ? 0xaac8e8 : 0xcfc4a8, size: map.weather === 'snow' ? 0.12 : outdoor ? 0.09 : 0.045, transparent: true, opacity: outdoor ? 0.65 : 0.5,
   }));
   group.add(particles);
 
@@ -459,6 +489,9 @@ export function buildWorld(scene, map, seed, quality) {
       it.x = nx; it.z = nz; it.mesh.position.x = nx; it.mesh.position.z = nz;
       it.col.minX = nx - .55; it.col.maxX = nx + .55; it.col.minZ = nz - .55; it.col.maxZ = nz + .55;
       return true;
+    },
+    resetItems() {
+      for (const item of itemMeshes.values()) { item.taken = false; item.mesh.visible = true; item.glow.visible = true; }
     },
     takeItem(id) {
       const item = itemMeshes.get(id);
@@ -519,7 +552,7 @@ export function buildWorld(scene, map, seed, quality) {
       }
       screen.material.emissiveIntensity = 0.6 + Math.sin(t * 3) * 0.3;
       const arr = pGeo.attributes.position.array;
-      const fall = outdoor ? 16 : 0.35;
+      const fall = map.weather === 'snow' ? 2.2 : outdoor ? 16 : 0.35;
       for (let i = 0; i < pCount; i++) {
         arr[i * 3 + 1] -= fall * dt * (0.7 + (i % 5) * 0.12);
         if (!outdoor) arr[i * 3] += Math.sin(t + i) * dt * 0.15;

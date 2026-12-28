@@ -1,4 +1,4 @@
-# 👁️ SHADOW ESCAPE V2.1
+# 👁️ SHADOW ESCAPE V2.2
 
 A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
 1–6 players co-op (or one player as the monster) across 6 haunted maps (12 after Stage 2), hunted by
@@ -120,3 +120,12 @@ X drops), throwable noise bottles (G), pushable furniture, door barricades with 
 monster smashes through over time). AI: sound detection, last-known tracking, room/hiding-spot
 search, seen-hiding checks, hiding-spot + route memory, objective ambushes, per-monster
 personalities, Easy/Normal/Hard/Nightmare difficulty (solo + lobby).
+
+## 🆕 v2.2.0 — New Modes + Additional Maps (12 total)
+Modes: Classic, Night Shift (hourly escalation), Silent Escape (blind sound-only monster),
+Double Trouble (two monsters), Rescue Mission (escort injured survivor), Infection
+(turned hunters + cure vials), The Last Signal (radio parts → defend transmitter),
+Random Nightmare (random map/monster/difficulty), Endless Darkness (escalating rounds + score),
+Betrayal Night (secret traitor, sabotage, majority vote; solo AI companions), Training.
+New maps: Abandoned Subway, Haunted Hotel, Frozen Mountain (snow), Abandoned Amusement Park,
+Underwater Research Facility, Abandoned Prison.

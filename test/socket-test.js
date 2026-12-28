@@ -1,7 +1,7 @@
 // Automated tests: data integrity + two-client Socket.IO multiplayer flow.
 // Usage: start server (PORT=3100 npm start), then: BASE=http://localhost:3100 npm test
 import { io } from 'socket.io-client';
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES } from '../public/js/data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES } from '../public/js/data.js';
 import { readFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://localhost:3100';
@@ -14,8 +14,9 @@ const wait = (socket, ev, timeout = 6000) => new Promise((resolve, reject) => {
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 console.log('== Data integrity ==');
-check('6 maps defined', MAPS.length === 6);
-check('map ids unique', new Set(MAPS.map(m => m.id)).size === 6);
+check('12 maps defined', MAPS.length === 12);
+check('map ids unique', new Set(MAPS.map(m => m.id)).size === 12);
+check('11 modes defined (classic+9+training)', MODES.length === 11 && ['nightshift','silent','double','rescue','infection','lastsignal','nightmare','endless','betrayal'].every(id => MODES.some(m=>m.id===id)));
 check('all maps have puzzle/keys/time', MAPS.every(m => m.puzzle && m.keys >= 3 && m.time > 0));
 check('5 monsters defined', MONSTERS.length === 5);
 check('monster ids', ['shadow', 'stalker', 'crawler', 'watcher', 'phantom'].every(id => MONSTERS.some(m => m.id === id)));
@@ -77,7 +78,7 @@ b.emit('setRole', 'survivor');
 await sleep(200);
 
 // ready + settings + start
-a.emit('updateSettings', { map: 'forest', monster: 'stalker', difficulty: 'hard' });
+a.emit('updateSettings', { map: 'forest', monster: 'stalker', difficulty: 'hard', mode: 'double' });
 b.emit('setReady', true);
 await sleep(300);
 const startA = wait(a, 'gameStarted'), startB = wait(b, 'gameStarted');
@@ -85,6 +86,7 @@ a.emit('startGame');
 const [gsA, gsB] = await Promise.all([startA, startB]);
 check('match started for both with same seed', gsA.seed === gsB.seed && gsA.settings.map === 'forest');
 check('difficulty setting synced', gsA.settings.difficulty === 'hard');
+check('mode setting synced', gsA.settings.mode === 'double');
 
 // position sync A -> B
 const posP = wait(b, 'playerState');

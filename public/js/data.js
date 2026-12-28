@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.1 — shared game data (original content only).
-export const VERSION = '2.1.0';
+// SHADOW ESCAPE V2.2 — shared game data (original content only).
+export const VERSION = '2.2.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,
@@ -26,6 +26,30 @@ export const MAPS = [
     puzzle: 'wires', puzzleName: 'Power Station Wires', prop: 'house', weather: 'rain',
     desc: 'Empty streets, dark windows, and footsteps that are not yours.',
     floor: 0x33302c, wall: 0x8a7a66, accent: 0xe89a6a, fog: 0x0f0c0a, fogDensity: 0.032, ambient: 0x33291f, light: 0xffd9b0 },
+  { id: 'subway', name: 'Abandoned Subway', icon: '🚇', seed: 7707, size: [76, 44], keys: 3, time: 430,
+    puzzle: 'wires', puzzleName: 'Signal Relay Wires', prop: 'train', weather: 'none',
+    desc: 'Flooded tunnels, dead trains, and echoes that answer back.',
+    floor: 0x2c2f33, wall: 0x5f6a66, accent: 0xe8c93a, fog: 0x090b0a, fogDensity: 0.03, ambient: 0x24302c, light: 0xd8ffe8 },
+  { id: 'hotel', name: 'Haunted Hotel', icon: '🏨', seed: 8808, size: [64, 52], keys: 3, time: 430,
+    puzzle: 'code', puzzleName: 'Reception Safe Keypad', prop: 'bed', weather: 'none',
+    desc: 'Room 13 is always occupied. The elevator stops on floors that do not exist.',
+    floor: 0x4a2f33, wall: 0x8a6a5f, accent: 0xe8b93a, fog: 0x120a0c, fogDensity: 0.027, ambient: 0x38242a, light: 0xffd9c9 },
+  { id: 'mountain', name: 'Frozen Mountain', icon: '🏔️', seed: 9909, size: [72, 56], keys: 3, time: 450,
+    puzzle: 'sequence', puzzleName: 'Weather Station Sequence', prop: 'tree', weather: 'snow',
+    desc: 'A blizzard, a dead weather station, and tracks that circle your cabin.',
+    floor: 0x9fb4c4, wall: 0x6a7d8a, accent: 0xbfe8ff, fog: 0x101820, fogDensity: 0.036, ambient: 0x2c3d4d, light: 0xe8f4ff },
+  { id: 'park', name: 'Abandoned Amusement Park', icon: '🎡', seed: 1111, size: [72, 56], keys: 3, time: 440,
+    puzzle: 'wires', puzzleName: 'Ferris Wheel Generator', prop: 'ride', weather: 'rain',
+    desc: 'The carousel still turns. The music still plays. Nobody is riding.',
+    floor: 0x38303d, wall: 0x7a5f7d, accent: 0xff7ad9, fog: 0x0e0a14, fogDensity: 0.03, ambient: 0x2e2438, light: 0xffd9f2 },
+  { id: 'underwater', name: 'Underwater Research Facility', icon: '🌊', seed: 1212, size: [64, 48], keys: 4, time: 470,
+    puzzle: 'sequence', puzzleName: 'Airlock Sequence', prop: 'tank', weather: 'none',
+    desc: 'Glass tunnels under black water. Something swims past the lights.',
+    floor: 0x1f3238, wall: 0x4a6a72, accent: 0x57e8d8, fog: 0x061418, fogDensity: 0.026, ambient: 0x16303a, light: 0xbff2ff },
+  { id: 'prison', name: 'Abandoned Prison', icon: '⛓️', seed: 1313, size: [68, 52], keys: 4, time: 460,
+    puzzle: 'code', puzzleName: 'Warden Office Keypad', prop: 'cell', weather: 'none',
+    desc: 'Every cell door is open. One of them should not be.',
+    floor: 0x33363b, wall: 0x6d7278, accent: 0xe87a4a, fog: 0x0b0c0e, fogDensity: 0.028, ambient: 0x2a2e33, light: 0xffe0c9 },
 ];
 
 export const MONSTERS = [
@@ -46,6 +70,21 @@ export const MONSTERS = [
     desc: 'That whisper behind you? It wants you to turn around.' },
 ];
 
+export const MODES = [
+  { id:'classic', name:'Classic Escape', icon:'🔑', desc:'Find keys, solve the puzzle, escape. The original nightmare.' },
+  { id:'nightshift', name:'Night Shift', icon:'🌙', desc:'Survive the shift: complete tasks each hour while it gets faster and angrier.' },
+  { id:'silent', name:'Silent Escape', icon:'🤫', desc:'The monster is BLIND. It hunts purely by sound. Crouch. Breathe quietly.' },
+  { id:'double', name:'Double Trouble', icon:'👹👹', desc:'Two monsters. Two personalities. One exit.' },
+  { id:'rescue', name:'Rescue Mission', icon:'🆘', desc:'Find the injured survivor and escort them to the escape door.' },
+  { id:'infection', name:'Infection Mode', icon:'🦠', desc:'Caught players turn into infected hunters. Cure items can save them.' },
+  { id:'lastsignal', name:'The Last Signal', icon:'📻', desc:'Collect radio parts, send the signal, then defend the transmitter.' },
+  { id:'nightmare', name:'Random Nightmare', icon:'🎲', desc:'Random map, monster, difficulty and modifiers. No two runs alike.' },
+  { id:'endless', name:'Endless Darkness', icon:'♾️', desc:'Escape, then do it again — faster monster, more score, endless rounds.' },
+  { id:'betrayal', name:'Betrayal Night', icon:'🗡️', desc:'One of you secretly serves the monster. Sabotage, clues, and a vote.' },
+  { id:'training', name:'Training Mode', icon:'🎓', desc:'Safe practice: movement, flashlight, hiding, puzzles, monster behaviour. No death.' },
+];
+export const modeById = id => MODES.find(m => m.id === id) || MODES[0];
+
 export const OUTFITS = [
   { id: 'default', name: 'Survivor Grey', color: 0x5a6472, unlockLevel: 1, desc: 'Standard issue.' },
   { id: 'medic', name: 'Medic White', color: 0xe8ecef, unlockLevel: 2, desc: 'For the one who revives everyone.' },
@@ -63,14 +102,14 @@ export const ACHIEVEMENTS = [
   { id: 'escape_15', name: 'Shadow Veteran', desc: 'Escape 15 times.', check: p => p.escapes >= 15 },
   { id: 'keys_25', name: 'Keymaster', desc: 'Collect 25 keys/fuses.', check: p => p.keys >= 25 },
   { id: 'revive_5', name: 'Guardian', desc: 'Revive teammates 5 times.', check: p => p.revives >= 5 },
-  { id: 'all_maps', name: 'Cartographer of Fear', desc: 'Escape from all 6 maps.', check: p => Object.keys(p.escapedMaps || {}).length >= 6 },
+  { id: 'all_maps', name: 'Cartographer of Fear', desc: 'Escape from all 12 maps.', check: p => Object.keys(p.escapedMaps || {}).length >= 12 },
   { id: 'level_5', name: 'Seasoned', desc: 'Reach level 5.', check: p => p.level >= 5 },
   { id: 'level_10', name: 'Legend of the Dark', desc: 'Reach level 10.', check: p => p.level >= 10 },
   { id: 'matches_20', name: 'No Rest', desc: 'Play 20 matches.', check: p => p.matches >= 20 },
 ];
 
 export const QUALITY = {
-  low:    { label: 'Low',    pixelRatio: 0.75, shadows: false, particles: 200,  fog: true },
+  low:    { label: 'Low',    pixelRatio: 0.75, shadows: false, particles: 200,  fog: true, lod: 26 },
   medium: { label: 'Medium', pixelRatio: 1.0,  shadows: false, particles: 600,  fog: true },
   high:   { label: 'High',   pixelRatio: 1.5,  shadows: true,  particles: 1200, fog: true },
   ultra:  { label: 'Ultra',  pixelRatio: 2.0,  shadows: true,  particles: 2400, fog: true },
