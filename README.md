@@ -1,4 +1,4 @@
-# 👁️ SHADOW ESCAPE V2.3
+# 👁️ SHADOW ESCAPE V2.4
 
 A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
 1–6 players co-op (or one player as the monster) across 6 haunted maps (12 after Stage 2), hunted by
@@ -138,3 +138,12 @@ server-side; dead players spectate too), walkie-talkie quick messages (Z / RADIO
 static effect, works alongside opt-in voice), team missions with per-player contributions
 (server-tracked), ping system (P / 1 danger / 2 objective / 3 help, 3D markers, rate-limited),
 match history (device + server session `/api/history`), reconnection preserved with all new state.
+
+## 🆕 v2.4.0 — Environment + Customization
+Dynamic weather changing mid-match (clear/rain/thunderstorm with lightning flash + delayed
+thunder/fog/snow, host-synced), animated water, swinging signs + rotating fan, layered
+volumetric-style fog planes, dust, electrical blackout events (restore at terminal),
+searchable cabinets with loot, pushable furniture. Customization: 5 survivors with
+stat-lite traits, 12 outfits, hairstyles, backpacks, flashlight beam skins, 6 emotes
+(N / EMOTE, synced + animated), improved idle/walk/run/crouch/down/emote animations.
+All cosmetics unlock by level — no pay-to-win, no gambling.

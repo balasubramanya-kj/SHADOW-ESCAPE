@@ -40,14 +40,40 @@ export async function tryLoadGLB(url) {
   } catch { return null; }
 }
 
-export function buildSurvivor(color) {
+export function buildSurvivor(color, look = {}) {
   const grp = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.9 });
-  const skin = new THREE.MeshStandardMaterial({ color: 0xc9a186, roughness: 0.7 });
+  const skin = new THREE.MeshStandardMaterial({ color: look.skin || 0xc9a186, roughness: 0.7 });
   const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.32, 0.62, 4, 10), mat); body.position.y = 1.05; grp.add(body);
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 12), skin); head.position.y = 1.72; grp.add(head);
-  const cap = new THREE.Mesh(new THREE.SphereGeometry(0.225, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), dark); cap.position.y = 1.76; grp.add(cap);
+  const hairMat = new THREE.MeshStandardMaterial({ color: look.hairColor || 0x2a2018, roughness: .95 });
+  const hair = look.hair || 'cap';
+  if (hair === 'cap' || hair === 'hood') {
+    const cap = new THREE.Mesh(new THREE.SphereGeometry(0.235, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), hair === 'hood' ? mat : dark);
+    cap.position.y = 1.76; grp.add(cap);
+    if (hair === 'cap') { const brim = new THREE.Mesh(new THREE.BoxGeometry(.34,.04,.24), dark); brim.position.set(0,1.8,-0.26); grp.add(brim); }
+  } else if (hair === 'long') {
+    const top = new THREE.Mesh(new THREE.SphereGeometry(0.23, 14, 10), hairMat); top.position.y = 1.78; grp.add(top);
+    const back = new THREE.Mesh(new THREE.BoxGeometry(.36,.72,.12), hairMat); back.position.set(0,1.38,0.17); grp.add(back);
+  } else if (hair === 'mohawk') {
+    const moh = new THREE.Mesh(new THREE.BoxGeometry(.07,.34,.44), new THREE.MeshStandardMaterial({ color: 0xe23b4e, roughness: .8 }));
+    moh.position.y = 2.02; grp.add(moh);
+  } else if (hair === 'crown') {
+    const band = new THREE.Mesh(new THREE.CylinderGeometry(.23,.23,.12,12,1,true), new THREE.MeshStandardMaterial({ color: 0xd8a41c, metalness:.85, roughness:.3, emissive:0x443300 }));
+    band.position.y = 1.92; grp.add(band);
+    for (let i=0;i<5;i++){ const spike=new THREE.Mesh(new THREE.ConeGeometry(.045,.2,6), band.material);
+      const a=i/5*Math.PI*2; spike.position.set(Math.sin(a)*.2,2.06,Math.cos(a)*.2); grp.add(spike); }
+  } else { // short
+    const top = new THREE.Mesh(new THREE.SphereGeometry(0.225, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), hairMat);
+    top.position.y = 1.78; grp.add(top);
+  }
+  if (look.backpack && look.backpack !== 'none') {
+    const pack = new THREE.Mesh(new THREE.BoxGeometry(.46,.62,.26),
+      new THREE.MeshStandardMaterial({ color: look.backpackColor || 0x7a6a4a, roughness:.9 }));
+    pack.position.set(0,1.12,0.36); grp.add(pack);
+    const flap = new THREE.Mesh(new THREE.BoxGeometry(.4,.2,.05), dark); flap.position.set(0,1.32,0.5); grp.add(flap);
+  }
   const mkLimb = (x, y, len, r, m) => {
     const pivot = new THREE.Group(); pivot.position.set(x, y, 0);
     const limb = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 3, 8), m); limb.position.y = -len / 2 - r; pivot.add(limb);
@@ -59,7 +85,7 @@ export function buildSurvivor(color) {
   const torch = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.16, 8), dark);
   torch.rotation.x = Math.PI / 2; torch.position.set(0, -0.62, -0.08); armR.add(torch);
   const cone = new THREE.Mesh(new THREE.ConeGeometry(1.5, 7, 18, 1, true),
-    new THREE.MeshBasicMaterial({ color: 0xfff2c9, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide }));
+    new THREE.MeshBasicMaterial({ color: look.torchColor || 0xfff2c9, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide }));
   cone.rotation.x = -Math.PI / 2; cone.position.set(0, -0.62, -3.6); cone.visible = false; armR.add(cone);
   grp.userData = { armL, armR, legL, legR, head, body, cone };
   grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
@@ -104,12 +130,25 @@ export function buildMonsterMesh(def) {
   return grp;
 }
 
-export function animateFigure(grp, t, speedFactor, crouch = false, downed = false) {
+export function animateFigure(grp, t, speedFactor, crouch = false, downed = false, emote = -1, emoteT = 0) {
   const u = grp.userData; if (!u.armL) return;
   const swing = Math.sin(t * (4 + speedFactor * 5)) * 0.55 * Math.min(1, speedFactor);
-  u.armL.rotation.x = swing; u.armR.rotation.x = -swing;
+  const breathe = speedFactor < 0.05 ? Math.sin(t * 1.6) * 0.05 : 0;
+  u.armL.rotation.x = swing + breathe; u.armR.rotation.x = -swing - breathe;
+  u.armL.rotation.z = 0.08; u.armR.rotation.z = -0.08;
   u.legL.rotation.x = -swing * 0.9; u.legR.rotation.x = swing * 0.9;
-  if (u.head) u.head.rotation.z = Math.sin(t * 0.7) * 0.06;
+  if (u.head) { u.head.rotation.z = Math.sin(t * 0.7) * 0.06; u.head.rotation.x = crouch ? 0.25 : 0; }
+  if (u.body) u.body.position.y = 1.05 + breathe * 0.4;
+  grp.rotation.z = 0;
+  if (emote >= 0 && emoteT < 2.2 && !downed) {
+    const k = emoteT;
+    if (emote === 0) { u.armR.rotation.z = -2.6; u.armR.rotation.x = Math.sin(k * 10) * 0.5; } // wave
+    else if (emote === 1) { u.armR.rotation.x = -1.5; } // point
+    else if (emote === 2) { u.armL.rotation.x = -1.2 + Math.sin(k * 12) * .3; u.armR.rotation.x = -1.2 - Math.sin(k * 12) * .3; } // clap
+    else if (emote === 3) { grp.rotation.z = Math.sin(k * 6) * 0.18; u.armL.rotation.z = 2.4; u.armR.rotation.z = -2.4; u.legL.rotation.x = Math.sin(k*6)*.6; u.legR.rotation.x = -Math.sin(k*6)*.6; } // dance
+    else if (emote === 4) { grp.rotation.z = Math.sin(k * 22) * 0.05; u.armL.rotation.x = -0.7; u.armR.rotation.x = -0.7; } // scared
+    else if (emote === 5) { u.armR.rotation.x = -1.1; u.armR.rotation.z = -0.4; } // thumbs up
+  }
   grp.scale.y = downed ? 0.32 : crouch ? 0.68 : 1;
   if (downed) grp.rotation.x = 0.5; else grp.rotation.x = 0;
 }
@@ -450,8 +489,72 @@ export function buildWorld(scene, map, seed, quality) {
   }));
   group.add(particles);
 
+  // Animated water (subway/underwater/forest/town/park puddles & flood)
+  const waterMeshes = [];
+  if (['subway','underwater','forest','town','park'].includes(map.id)) {
+    const waterMat = new THREE.MeshStandardMaterial({ color: 0x1c3d4a, transparent: true, opacity: .72, roughness: .12, metalness: .55 });
+    const n = map.id === 'underwater' || map.id === 'subway' ? 5 : 3;
+    for (let i = 0; i < n; i++) {
+      const w = new THREE.Mesh(new THREE.CircleGeometry(2.4 + rng() * 3.4, 22), waterMat);
+      w.rotation.x = -Math.PI / 2; w.position.set((rng()-.5)*(W-14), 0.03, (rng()-.5)*(D-14));
+      group.add(w); waterMeshes.push(w);
+    }
+  }
+  // Layered volumetric-style fog planes
+  const fogPlanes = [];
+  for (let i = 0; i < 7; i++) {
+    const fp = new THREE.Mesh(new THREE.PlaneGeometry(W * .8, 2.6),
+      new THREE.MeshBasicMaterial({ color: map.fog, transparent: true, opacity: .16, depthWrite: false, side: THREE.DoubleSide }));
+    fp.position.set((rng()-.5)*W*.4, 1.1 + rng(), (rng()-.5)*D*.8);
+    fp.rotation.y = rng() * Math.PI;
+    group.add(fp); fogPlanes.push(fp);
+  }
+  // Moving environmental objects: swinging signs/lamps, rotating fan
+  const movers = [];
+  for (let i = 0; i < 5; i++) {
+    const pivot = new THREE.Group();
+    pivot.position.set((rng()-.5)*(W-12), 3.9, (rng()-.5)*(D-12));
+    const sign = new THREE.Mesh(new THREE.BoxGeometry(1.5,.5,.08),
+      new THREE.MeshStandardMaterial({ color: map.accent, roughness:.6, emissive: map.accent, emissiveIntensity:.22 }));
+    sign.position.y = -0.85; pivot.add(sign);
+    const rod = new THREE.Mesh(new THREE.CylinderGeometry(.03,.03,.7,6), new THREE.MeshStandardMaterial({ color:0x333333 }));
+    rod.position.y = -0.35; pivot.add(rod);
+    group.add(pivot); movers.push({ obj: pivot, kind: 'swing', phase: rng()*10 });
+  }
+  {
+    const fan = new THREE.Group(); fan.position.set(0, 3.7, 0);
+    for (let i=0;i<3;i++){ const blade=new THREE.Mesh(new THREE.BoxGeometry(2.6,.05,.42), new THREE.MeshStandardMaterial({color:0x4a5058,roughness:.6,metalness:.4}));
+      blade.rotation.y = i*Math.PI*2/3; const holder=new THREE.Group(); holder.rotation.y=blade.rotation.y; blade.position.x=1.1; blade.rotation.y=0; holder.add(blade); fan.add(holder); }
+    group.add(fan); movers.push({ obj: fan, kind: 'spin', phase: 0 });
+  }
+  // Interactive cabinets/drawers with loot
+  const cabinets = [];
+  for (let i = 0; i < 6; i++) {
+    const x = (rng()-.5)*(W-10), z = i%2 ? -D/2+1.2 : D/2-1.2;
+    if (!clearOf(x,z,4)) continue;
+    const mesh = addBox(x, z, 1.15, .65, 1.5, 0x5a4a38, {});
+    const drawer = addBox(x, z + (i%2? .36 : -.36), .9, .06, .42, 0x77603f, { y:.95, noCollide:true });
+    const cab = { id:'cabinet'+i, type:'cabinet', x, z, radius:2.6, label:'Search Cabinet', mesh, drawer, opened:false };
+    cabinets.push(cab); interactables.push(cab);
+  }
+
   const world = {
     group, colliders, wallColliders, doors, interactables, hideSpots, vents, itemMeshes,
+    waterMeshes, fogPlanes, movers, cabinets, weather: map.weather === 'rain' ? 'rain' : map.weather === 'snow' ? 'snow' : 'clear', power: true,
+    setWeather(kind) {
+      this.weather = kind;
+      const dens = { clear: map.fogDensity, rain: map.fogDensity*1.25, storm: map.fogDensity*1.5, fog: map.fogDensity*2.6, snow: map.fogDensity*1.7 };
+      scene.fog.density = dens[kind] ?? map.fogDensity;
+      const cols = { rain:0xaac8e8, storm:0x9ab8d8, snow:0xffffff, fog:0xcfd4dc, clear:0xcfc4a8 };
+      particles.material.color.setHex(cols[kind] ?? 0xcfc4a8);
+      particles.material.opacity = kind === 'clear' ? .35 : .7;
+      for (const fp of fogPlanes) fp.material.opacity = kind === 'fog' ? .34 : kind === 'clear' ? .07 : .18;
+    },
+    setPower(on) {
+      this.power = on;
+      for (const fl of flickerLights) fl.base = on ? 14 : 1.6;
+      for (const fl of flickerLights) fl.bulb.material.color.setHex(on ? map.light : 0xff3b30);
+    },
     spawn, escapePos, puzzlePos, code, sequence, wireOrder, bounds: { W, D }, map,
     escapeUnlocked: false,
     setEscapeUnlocked(v) {
@@ -551,8 +654,14 @@ export function buildWorld(scene, map, seed, quality) {
         fl.bulb.material.color.setHex(map.light).multiplyScalar(0.4 + flick * 0.6);
       }
       screen.material.emissiveIntensity = 0.6 + Math.sin(t * 3) * 0.3;
+      for (const mv of movers) {
+        if (mv.kind === 'swing') mv.obj.rotation.z = Math.sin(t * 1.3 + mv.phase) * 0.22;
+        else mv.obj.rotation.y += dt * (world.power ? 2.4 : 0.25);
+      }
+      waterMeshes.forEach((w, i) => { w.position.y = 0.03 + Math.sin(t * 1.4 + i * 2) * 0.015; w.rotation.z += dt * 0.01; });
+      fogPlanes.forEach((fp, i) => { fp.position.x += Math.sin(t * .12 + i) * dt * .35; fp.rotation.y += dt * .015; });
       const arr = pGeo.attributes.position.array;
-      const fall = map.weather === 'snow' ? 2.2 : outdoor ? 16 : 0.35;
+      const fall = world.weather === 'snow' ? 2.2 : (world.weather === 'rain' || world.weather === 'storm') ? 16 : outdoor ? 8 : 0.35;
       for (let i = 0; i < pCount; i++) {
         arr[i * 3 + 1] -= fall * dt * (0.7 + (i % 5) * 0.12);
         if (!outdoor) arr[i * 3] += Math.sin(t + i) * dt * 0.15;

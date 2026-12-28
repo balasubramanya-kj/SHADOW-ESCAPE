@@ -1,5 +1,5 @@
 // SHADOW ESCAPE V2.0 — UI, menus, lobby, progression screens, puzzle modals.
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, modeById, personalityOf, mapById, monsterById } from './data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, modeById, personalityOf, mapById, monsterById } from './data.js';
 import { loadProfile, saveProfile, loadSettings, saveSettings, levelProgress, applyMatchResult, isOutfitUnlocked } from './progression.js';
 import { Net, VoiceChat } from './network.js';
 import { Game } from './game.js';
@@ -72,6 +72,33 @@ function renderCharacters() {
       <div class="cmeta">${unlocked ? (profile.outfit === o.id ? '✔ Equipped' : 'Tap to equip') : '🔒 Unlocks at level ' + o.unlockLevel}</div>
     </button>`;
   }).join('');
+  const look = profile.look || (profile.look = { survivor:'default', hair:'cap', backpack:'none', torch:'classic' });
+  const renderLookGrid = (elId, items, key, render) => {
+    $(elId).innerHTML = items.map(it => {
+      const unlocked = prog.level >= it.unlockLevel;
+      return `<button class="card ${look[key] === it.id ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-look="${key}:${it.id}">
+        <div class="icon">${it.icon}</div><div class="cname">${it.name}</div>
+        <div class="cdesc">${it.desc || ''}</div>
+        <div class="cmeta">${unlocked ? (look[key] === it.id ? '✔ Equipped' : 'Tap to equip') : '🔒 Level ' + it.unlockLevel}</div></button>`;
+    }).join('');
+  };
+  renderLookGrid('survivor-grid', SURVIVORS, 'survivor');
+  renderLookGrid('hair-grid', HAIRSTYLES, 'hair');
+  renderLookGrid('backpack-grid', BACKPACKS, 'backpack');
+  renderLookGrid('torch-grid', TORCH_SKINS, 'torch');
+  $('emote-grid').innerHTML = EMOTES.map(e => {
+    const unlocked = prog.level >= e.unlockLevel;
+    return `<div class="card ${unlocked ? '' : 'locked'}"><div class="icon">${e.icon}</div><div class="cname">${e.name}</div>
+      <div class="cmeta">${unlocked ? '✔ Unlocked — press N in game' : '🔒 Level ' + e.unlockLevel}</div></div>`;
+  }).join('');
+  document.querySelectorAll('[data-look]').forEach(el => el.onclick = () => {
+    const [key, id] = el.dataset.look.split(':');
+    const item = [...SURVIVORS, ...HAIRSTYLES, ...BACKPACKS, ...TORCH_SKINS].find(x => x.id === id);
+    if (prog.level < item.unlockLevel) { toast(`🔒 ${item.name} unlocks at level ${item.unlockLevel}.`); return; }
+    look[key] = id; saveProfile(profile);
+    net?.emit('setLook', look);
+    renderCharacters(); toast(item.name + ' equipped.');
+  });
   document.querySelectorAll('[data-outfit]').forEach(el => el.onclick = () => {
     const outfit = OUTFITS.find(o => o.id === el.dataset.outfit);
     if (!isOutfitUnlocked(profile, outfit)) { toast(`🔒 ${outfit.name} unlocks at level ${outfit.unlockLevel}. Keep escaping!`); return; }
@@ -318,7 +345,8 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
     try {
       game = new Game({
         container: $('game-container'),
-        map: mapById(mapId), monsterDef: monsterById(monsterId), seed, difficultyId, modeId,
+        map: mapById(mapId), monsterDef: monsterById(monsterId), seed, difficultyId, modeId, look: profile.look,
+        unlockedEmotes: EMOTES.filter(e => levelProgress(profile).level >= e.unlockLevel).map(e => e.id),
         settings, outfit: profile.outfit,
         isHost: multiplayer ? room?.hostId === myId : true,
         myId: multiplayer ? myId : 'solo',

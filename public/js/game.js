@@ -1,7 +1,7 @@
 // SHADOW ESCAPE core gameplay: FPS controller, objectives, interactions,
 // host-authoritative monster/objectives, remote avatars, touch controls.
 import * as THREE from 'three';
-import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById } from './data.js';
+import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById, survivorById, torchById, EMOTES } from './data.js';
 import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB } from './world.js';
 import { MonsterAI } from './monster.js';
 import { audio } from './audio.js';
@@ -23,7 +23,7 @@ export class Game {
     this.mode = modeById(this.modeId);
     this.objectives = {
       keysCollected: 0, keysNeeded: this.map.keys, puzzleSolved: false,
-      mode: this.modeId, round: 1, score: 0, signalPhase: 0, defendTimer: 0,
+      mode: this.modeId, round: 1, score: 0, signalPhase: 0, defendTimer: 0, weather: null, power: true, openedCabinets: [],
       npc: null, infected: [], votes: {}, traitorOut: false, sabotages: 0, hour: 0,
       escapeUnlocked: false, takenItems: [], doors: {}, barricades: {}, pushed: {}, timer: this.map.time,
       ended: false, endReason: '',
@@ -71,10 +71,14 @@ export class Game {
       infected: false, infectTimer: 0, voteTarget: null, spectator: false,
     };
     if (this.isMonster || this.isSpectator) this.player.flashlight = false;
+    this.survivorDef = survivorById(this.look?.survivor);
+    this.weatherTimer = 40 + Math.random() * 40;
+    this.blackoutTimer = 55 + Math.random() * 70;
+    this.emoteIdx = 0; this.myEmote = -1; this.myEmoteAt = -99;
     if (this.isSpectator) this.toast('👁️ Spectator mode: WASD fly, Tab follow player, P ping, Z radio. You cannot interact.');
 
     // Flashlight
-    this.torch = new THREE.SpotLight(0xfff0d0, 60, 30, 0.62, 0.45, 1.4);
+    this.torch = new THREE.SpotLight(torchById(this.look?.torch).color, 60, 30, 0.62, 0.45, 1.4);
     this.torch.castShadow = this.quality.shadows;
     if (this.torch.shadow) { this.torch.shadow.mapSize.set(1024, 1024); this.torch.shadow.bias = -0.002; }
     this.scene.add(this.torch); this.scene.add(this.torch.target);
@@ -105,7 +109,11 @@ export class Game {
     // Remote avatars
     for (const p of this.players) {
       if (p.id === this.myId) continue;
-      const mesh = buildSurvivor(outfitById(p.outfit).color);
+      const mesh = buildSurvivor(outfitById(p.outfit).color, {
+        ...(p.look || {}), skin: survivorById(p.look?.survivor).skin,
+        backpackColor: { canvas:0x7a6a4a, medic:0xe8ecef, neon:0x8a3ae2, void:0x1c1033 }[p.look?.backpack] || 0x7a6a4a,
+        torchColor: torchById(p.look?.torch).color,
+      });
       mesh.position.set(this.world.spawn.x, 0, this.world.spawn.z);
       const label = this.makeNameSprite(p.name);
       label.position.y = 2.25; mesh.add(label);
@@ -114,7 +122,7 @@ export class Game {
         ...p, mesh, x: this.world.spawn.x, z: this.world.spawn.z, y: 0, yaw: 0,
         tx: this.world.spawn.x, tz: this.world.spawn.z, ty: 0, tyaw: 0,
         crouch: false, hidden: false, downed: false, dead: false, escaped: false,
-        flashlight: true, moving: false, running: false, health: 100, animT: Math.random() * 10,
+        flashlight: true, moving: false, running: false, health: 100, animT: Math.random() * 10, emote: -1, emoteAt: -99,
       });
     }
 
@@ -146,6 +154,23 @@ export class Game {
 
   toast(msg) { this.callbacks.onToast?.(msg); }
 
+  applyWeather(kind) {
+    this.world.setWeather(kind);
+    audio.setRain(kind === 'rain' || kind === 'storm');
+    const labels = { clear:'🌙 Clear night', rain:'🌧️ Rain', storm:'⛈️ Thunderstorm!', fog:'🌫️ Thick fog', snow:'❄️ Snowfall' };
+    this.toast(labels[kind] || kind);
+    if (kind === 'storm') this.thunderTimer = 2;
+  }
+  doEmote() {
+    const unlocked = this.unlockedEmotes?.length ? this.unlockedEmotes : [0, 1, 5];
+    this.emoteIdx = (this.emoteIdx + 1) % unlocked.length;
+    const id = unlocked[this.emoteIdx];
+    this.myEmote = id; this.myEmoteAt = this.elapsed;
+    this.stats.emotes++;
+    audio.emote(id);
+    this.toast(EMOTES[id].icon + ' ' + EMOTES[id].name);
+    this.net?.emit('action', { type: 'emote', emote: id });
+  }
   sendPing(kind = 'here') {
     const p = this.player;
     const x = kind === 'objective' ? this.world.puzzlePos.x : p.x - Math.sin(p.yaw) * 8;
@@ -239,6 +264,22 @@ export class Game {
       case 'nightshift': return o.escapeUnlocked ? '🏃 Shift over — ESCAPE!' : `🌙 Hour ${o.hour + 1}/4 · Tasks ${o.keysCollected}/${o.keysNeeded}${o.keysCollected >= o.keysNeeded ? ' · Solve terminal' : ''}`;
       case 'silent': return o.escapeUnlocked ? '🏃 ESCAPE quietly!' : `🤫 Stay silent · Keys ${o.keysCollected}/${o.keysNeeded}`;
       case 'double': return o.escapeUnlocked ? '🏃 ESCAPE — both are coming!' : `👹👹 Keys ${o.keysCollected}/${o.keysNeeded}`;
+      case 'task':
+        if (this.isHost && a.missionId === '__power' && !this.objectives.power) {
+          this.objectives.power = true; this.world.setPower(true);
+          this.toast('💡 Teammate restored power!'); this.broadcastHostState();
+        }
+        if (this.isHost && String(a.missionId||'').startsWith('__cabinet:')) {
+          const cid = a.missionId.slice(10);
+          if (!this.objectives.openedCabinets.includes(cid)) this.objectives.openedCabinets.push(cid);
+          this.broadcastHostState();
+        }
+        break;
+      case 'emote':
+        { const r = this.remotes.get(a.from); if (r) { r.emote = a.emote; r.emoteAt = this.elapsed; }
+          audio.emote(a.emote || 0);
+          this.toast(EMOTES[a.emote]?.icon + ' ' + (a.fromName || 'Teammate') + ' ' + (EMOTES[a.emote]?.name || 'emotes')); }
+        break;
       case 'ping':
         this.addPing({ kind: a.kind, x: a.x, z: a.z, fromName: a.fromName });
         break;
@@ -297,6 +338,7 @@ export class Game {
       if (e.code === 'Digit3') this.sendPing('help');
       if (e.code === 'KeyZ') this.callbacks.onRadio?.();
       if (e.code === 'Tab') { e.preventDefault(); this.cycleFollow(); }
+      if (e.code === 'KeyN') this.doEmote();
       if (e.code === 'Space') { this.pressJump(); e.preventDefault(); }
     }, sig);
     document.addEventListener('keyup', e => { this.keys[e.code] = false; }, sig);
@@ -330,6 +372,7 @@ export class Game {
         <button data-act="barricade" class="tbtn">BARRICADE</button>
         <button data-act="ping" class="tbtn">PING</button>
         <button data-act="radio" class="tbtn">RADIO</button>
+        <button data-act="emote" class="tbtn">EMOTE</button>
       </div>`;
     this.container.appendChild(wrap);
     this.touchWrap = wrap;
@@ -382,6 +425,7 @@ export class Game {
         else if (act === 'barricade') this.barricadeAction();
         else if (act === 'ping') this.sendPing('here');
         else if (act === 'radio') this.callbacks.onRadio?.();
+        else if (act === 'emote') this.doEmote();
         else if (act === 'crouch') { this.touch.crouch = !this.touch.crouch; btn.classList.toggle('active', this.touch.crouch); }
         else if (act === 'run') { this.touch.run = !this.touch.run; btn.classList.toggle('active', this.touch.run); }
       }, { ...sig, passive: false });
@@ -564,6 +608,17 @@ export class Game {
         p.noisePulse = Math.max(p.noisePulse, 0.35);
         if (this.isHost) this.applyPickup(it.id, this.myId);
         else this.net?.emit('action', { type: 'pickup', itemId: it.id, slotsUsed: this.invUsed() });
+        break;
+      }
+      case 'cabinet': {
+        if (it.opened) { this.toast('Empty cabinet.'); break; }
+        it.opened = true; p.noisePulse = 0.5;
+        audio.door(true);
+        const loot = ['battery','bandage','bottle','plank','medkit'][Math.floor(Math.random() * 5)];
+        if (this.invUsed() < INVENTORY_SLOTS) { this.grantItem(loot); this.toast('🗄️ Cabinet loot: ' + loot + '!'); }
+        else this.toast('🗄️ Cabinet has a ' + loot + ' but your inventory is full.');
+        if (this.isHost) { this.objectives.openedCabinets.push(it.id); this.broadcastHostState(); }
+        else this.net?.emit('action', { type: 'task', missionId: '__cabinet:' + it.id });
         break;
       }
       case 'push': {
@@ -893,7 +948,7 @@ export class Game {
   handlePlayerState(s) {
     const r = this.remotes.get(s.id);
     if (!r) return;
-    Object.assign(r, { tx: s.x, tz: s.z, ty: s.y || 0, tyaw: s.yaw, crouch: s.crouch, hidden: s.hidden, downed: s.downed, escaped: s.escaped, dead: s.dead, flashlight: s.flashlight, moving: s.moving, running: s.running, health: s.health, noise: s.noise || 0, hideSpotId: s.hideSpotId || null, sanity: s.sanity ?? 100, injury: s.injury || 0, spectator: !!s.spectator, infected: !!s.infected, emote: s.emote || 0, emoteAt: s.emoteAt || 0, look: s.look || null });
+    Object.assign(r, { tx: s.x, tz: s.z, ty: s.y || 0, tyaw: s.yaw, crouch: s.crouch, hidden: s.hidden, downed: s.downed, escaped: s.escaped, dead: s.dead, flashlight: s.flashlight, moving: s.moving, running: s.running, health: s.health, noise: s.noise || 0, hideSpotId: s.hideSpotId || null, sanity: s.sanity ?? 100, injury: s.injury || 0, spectator: !!s.spectator, infected: !!s.infected, emote: s.emote || 0, emoteAt: s.emoteAt || 0, look: s.look || r.look || null });
     if (this.isHost) this.checkEndConditions();
   }
   applyHostState(s) {
@@ -905,6 +960,9 @@ export class Game {
       this.objectives = { ...this.objectives, ...s.objectives };
       for (const id of this.objectives.takenItems || []) this.world.takeItem(id);
       for (const [doorId, hp] of Object.entries(this.objectives.barricades || {})) this.world.setBarricade(doorId, hp);
+      if (this.objectives.weather && this.world.weather !== this.objectives.weather) this.applyWeather(this.objectives.weather);
+      if (typeof this.objectives.power === 'boolean' && this.world.power !== this.objectives.power) this.world.setPower(this.objectives.power);
+      for (const cid of this.objectives.openedCabinets || []) { const c = this.world.cabinets?.find(x => x.id === cid); if (c) c.opened = true; }
       for (const [pid, pos] of Object.entries(this.objectives.pushed || {})) {
         const it = this.world.pushables?.find(x => x.id === pid);
         if (it && (it.x !== pos.x || it.z !== pos.z)) this.world.pushFurniture(pid, pos.x - it.x, pos.z - it.z);
@@ -1085,12 +1143,13 @@ export class Game {
     p.crouch = !p.downed && (!!k.KeyC || !!k.ControlLeft || !!this.touch.crouch);
     const wantRun = (!!k.ShiftLeft || !!k.ShiftRight || this.touch.run) && !p.crouch && !p.hidden;
     p.running = wantRun && len > 0.1 && p.stamina > 1 && !p.downed && p.injury < 85;
-    if (p.running) p.stamina = Math.max(0, p.stamina - dt * (22 + p.injury * 0.25));
+    if (p.running) p.stamina = Math.max(0, p.stamina - dt * (22 + p.injury * 0.25) / (this.survivorDef?.stamina || 1));
     else p.stamina = Math.min(100, p.stamina + dt * (len > 0.1 ? 10 : 16));
 
     let speed = p.downed ? 1.1 : p.crouch ? 2.2 : p.running ? (this.isMonster ? 6.4 : 6.8) : (this.isMonster ? 4.6 : 4.2);
     if (!this.isMonster) speed *= 1 - (p.injury / 100) * 0.38; // limp
     if (p.infected) speed = Math.max(speed, 5.6);
+    speed *= this.survivorDef?.speed || 1;
     if (p.sanity < 30) speed *= 0.92; // low sanity: slower, shaky
     if (p.hidden) speed = 0;
     const sin = Math.sin(p.yaw), cos = Math.cos(p.yaw);
@@ -1132,7 +1191,7 @@ export class Game {
     // noise level feeds monster hearing + HUD
     p.noisePulse = Math.max(0, p.noisePulse - dt * 1.4);
     const baseNoise = p.hidden ? 0.02 : p.moving ? (p.running ? 0.9 : p.crouch ? 0.12 : 0.45) : 0.04;
-    p.noise = Math.min(1, Math.max(baseNoise, p.noisePulse));
+    p.noise = Math.min(1, Math.max(baseNoise, p.noisePulse) * (this.survivorDef?.quiet || 1));
     if (p.y > 0.25) p.noise = Math.max(p.noise, 0.55); // jumping is loud
     // sanity: darkness / monster proximity / staring drains; light + teammates restore
     if (!this.isMonster && !p.dead && !p.escaped) {
@@ -1147,7 +1206,7 @@ export class Game {
       let mateNear = false;
       for (const r of this.remotes.values()) if (r.role !== 'monster' && !r.dead && Math.hypot(r.x - p.x, r.z - p.z) < 9) mateNear = true;
       if (mateNear) dSan += 2.4;
-      p.sanity = clamp(p.sanity + dSan * dt, 0, 100);
+      p.sanity = clamp(p.sanity + dSan * dt * (dSan < 0 ? (this.survivorDef?.sanity || 1) : 1), 0, 100);
       if (p.sanity < 35) {
         p.whisperTimer -= dt;
         if (p.whisperTimer <= 0) { p.whisperTimer = 5 + Math.random() * 7; audio.whisper(Math.random() < .5 ? -0.8 : 0.8); }
@@ -1321,13 +1380,54 @@ export class Game {
       r.mesh.rotation.y = r.yaw;
       r.mesh.visible = !r.hidden && !r.escaped && r.role !== 'monster';
       if (r.mesh.userData.cone) r.mesh.userData.cone.visible = r.flashlight && !r.downed;
-      animateFigure(r.mesh, r.animT, r.moving ? (r.running ? 1.4 : 0.8) : 0, r.crouch, r.downed);
+      animateFigure(r.mesh, r.animT, r.moving ? (r.running ? 1.4 : 0.8) : 0, r.crouch, r.downed, r.emote ?? -1, this.elapsed - (r.emoteAt ?? -99));
     }
 
-    // weather audio
-    if (this.map.weather === 'rain' && !this.objectives.ended) {
+    // dynamic weather + electrical failures (host decides, syncs to all)
+    if (this.isHost && !this.objectives.ended) {
+      this.weatherTimer -= dt;
+      if (this.weatherTimer <= 0) {
+        this.weatherTimer = 45 + Math.random() * 50;
+        const pool = this.map.id === 'mountain' ? ['snow','fog','storm','clear']
+          : ['rain','storm','fog','clear'].includes(this.map.weather) || this.map.weather === 'rain' ? ['rain','storm','fog','clear']
+          : ['clear','fog','rain'];
+        const kind = pool[Math.floor(Math.random() * pool.length)];
+        this.objectives.weather = kind;
+        this.applyWeather(kind);
+        this.broadcastHostState();
+      }
+      this.blackoutTimer -= dt;
+      if (this.blackoutTimer <= 0 && this.objectives.power) {
+        this.blackoutTimer = 70 + Math.random() * 80;
+        this.objectives.power = false;
+        this.world.setPower(false);
+        audio.thunder(); this.toast('⚡ ELECTRICAL FAILURE! Lights out — restore power at the terminal (E).');
+        this.broadcastHostState();
+        setTimeout(() => {
+          if (!this.destroyed && this.isHost && !this.objectives.power) {
+            this.objectives.power = true; this.world.setPower(true);
+            this.toast('💡 Emergency power restored.'); this.broadcastHostState();
+          }
+        }, 25000);
+      }
+    }
+    if ((this.world.weather === 'storm' || this.map.weather === 'rain') && !this.objectives.ended) {
       this.thunderTimer -= dt;
-      if (this.thunderTimer <= 0) { this.thunderTimer = 9 + Math.random() * 16; audio.thunder(); }
+      if (this.thunderTimer <= 0) {
+        this.thunderTimer = this.world.weather === 'storm' ? 5 + Math.random() * 9 : 9 + Math.random() * 16;
+        // lightning flash, thunder follows after a delay
+        const prev = this.fillLight.intensity;
+        this.fillLight.intensity = 14;
+        setTimeout(() => { if (!this.destroyed) this.fillLight.intensity = prev; }, 130);
+        setTimeout(() => audio.thunder(), 350 + Math.random() * 900);
+      }
+    }
+    // restore power at terminal
+    if (!this.objectives.power && this.currentInteract?.type === 'puzzle' && (this.keys.KeyE || this.touchUseHeld)) {
+      if (this.isHost) {
+        this.objectives.power = true; this.world.setPower(true);
+        this.toast('💡 Power restored!'); audio.pickup(); this.broadcastHostState();
+      } else this.net?.emit('action', { type: 'task', missionId: '__power' });
     }
 
     for (let i = this.pings.length - 1; i >= 0; i--) {

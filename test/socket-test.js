@@ -1,7 +1,7 @@
 // Automated tests: data integrity + two-client Socket.IO multiplayer flow.
 // Usage: start server (PORT=3100 npm start), then: BASE=http://localhost:3100 npm test
 import { io } from 'socket.io-client';
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES } from '../public/js/data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES } from '../public/js/data.js';
 import { readFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://localhost:3100';
@@ -21,6 +21,7 @@ check('all maps have puzzle/keys/time', MAPS.every(m => m.puzzle && m.keys >= 3 
 check('5 monsters defined', MONSTERS.length === 5);
 check('monster ids', ['shadow', 'stalker', 'crawler', 'watcher', 'phantom'].every(id => MONSTERS.some(m => m.id === id)));
 check('outfits + achievements defined', OUTFITS.length >= 6 && ACHIEVEMENTS.length >= 6);
+check('customization catalogues defined', SURVIVORS.length>=5 && HAIRSTYLES.length>=6 && BACKPACKS.length>=5 && TORCH_SKINS.length>=5 && EMOTES.length>=6);
 const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
 const main = readFileSync(new URL('../public/js/main.js', import.meta.url), 'utf8');
 const buttonIds = [...html.matchAll(/<button[^>]*id="(btn-[^"]+)"/g)].map(m => m[1]);

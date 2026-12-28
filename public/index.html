@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.3 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.4 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.3.0">
+<link rel="stylesheet" href="css/style.css?v=2.4.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -45,7 +45,7 @@
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.3.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.4.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -133,7 +133,12 @@
   <div class="panel wide">
     <h2>Characters</h2>
     <p class="hint" id="characters-hint"></p>
-    <div id="outfit-grid" class="card-grid"></div>
+    <h3>Survivor</h3><div id="survivor-grid" class="card-grid"></div>
+    <h3>Outfit</h3><div id="outfit-grid" class="card-grid"></div>
+    <h3>Hairstyle</h3><div id="hair-grid" class="card-grid"></div>
+    <h3>Backpack</h3><div id="backpack-grid" class="card-grid"></div>
+    <h3>Flashlight Skin</h3><div id="torch-grid" class="card-grid"></div>
+    <h3>Emotes (N / EMOTE button in game)</h3><div id="emote-grid" class="card-grid"></div>
     <button class="mbtn" data-back>← Back</button>
   </div>
 </section>
@@ -308,6 +313,6 @@
 <div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
 <div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
 
-<script type="module" src="js/main.js?v=2.3.0"></script>
+<script type="module" src="js/main.js?v=2.4.0"></script>
 </body>
 </html>

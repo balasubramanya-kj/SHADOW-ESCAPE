@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.3 — shared game data (original content only).
-export const VERSION = '2.3.0';
+// SHADOW ESCAPE V2.4 — shared game data (original content only).
+export const VERSION = '2.4.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,
@@ -94,7 +94,45 @@ export const OUTFITS = [
   { id: 'crimson', name: 'Crimson Runner', color: 0x9e2434, unlockLevel: 7, desc: 'Fast enough to be seen escaping.' },
   { id: 'phantom', name: 'Phantom Pale', color: 0xb9c6d8, unlockLevel: 9, desc: 'Almost one of them.' },
   { id: 'void', name: 'Void Walker', color: 0x2a1450, unlockLevel: 12, desc: 'You have escaped the dark many times.' },
+  { id: 'frost', name: 'Frozen Peak', color: 0x9fd8e8, unlockLevel: 6, desc: 'For the mountain nights.' },
+  { id: 'carnival', name: 'Carnival Neon', color: 0xd94a9e, unlockLevel: 8, desc: 'The park remembers you.' },
+  { id: 'warden', name: 'Warden Grey', color: 0x3d434b, unlockLevel: 10, desc: 'Keys to every cell but one.' },
+  { id: 'golden', name: 'Golden Signal', color: 0xd8a41c, unlockLevel: 15, desc: 'The rescue light found you.' },
 ];
+export const SURVIVORS = [
+  { id:'default', name:'Alex', icon:'🧍', skin:0xc9a186, unlockLevel:1, desc:'Balanced survivor.', speed:1, stamina:1, sanity:1 },
+  { id:'maya', name:'Maya', icon:'🏃‍♀️', skin:0x8a5a3c, unlockLevel:2, desc:'Fast feet: +6% speed.', speed:1.06, stamina:0.95, sanity:1 },
+  { id:'rohan', name:'Rohan', icon:'🧗', skin:0xa8744c, unlockLevel:3, desc:'Marathon lungs: +20% stamina.', speed:0.98, stamina:1.2, sanity:1 },
+  { id:'lena', name:'Lena', icon:'🧘‍♀️', skin:0xe8c4a8, unlockLevel:5, desc:'Calm mind: sanity drains slower.', speed:1, stamina:1, sanity:0.65 },
+  { id:'kai', name:'Kai', icon:'🥷', skin:0xd8a878, unlockLevel:8, desc:'Quiet steps: -30% noise.', speed:1.02, stamina:1.05, sanity:1, quiet:0.7 },
+];
+export const HAIRSTYLES = [
+  { id:'cap', name:'Cap', icon:'🧢', unlockLevel:1 }, { id:'short', name:'Short', icon:'💇', unlockLevel:1 },
+  { id:'long', name:'Long', icon:'👩', unlockLevel:2 }, { id:'mohawk', name:'Mohawk', icon:'🦔', unlockLevel:4 },
+  { id:'hood', name:'Hood', icon:'🥷', unlockLevel:6 }, { id:'crown', name:'Shadow Crown', icon:'👑', unlockLevel:12 },
+];
+export const BACKPACKS = [
+  { id:'none', name:'No Backpack', icon:'🚫', unlockLevel:1, color:0x333333 },
+  { id:'canvas', name:'Canvas Pack', icon:'🎒', unlockLevel:1, color:0x7a6a4a },
+  { id:'medic', name:'Medic Pack', icon:'⛑️', unlockLevel:3, color:0xe8ecef },
+  { id:'neon', name:'Neon Pack', icon:'💜', unlockLevel:7, color:0x8a3ae2 },
+  { id:'void', name:'Void Pack', icon:'🌌', unlockLevel:11, color:0x1c1033 },
+];
+export const TORCH_SKINS = [
+  { id:'classic', name:'Classic Warm', icon:'🔦', unlockLevel:1, color:0xfff0d0 },
+  { id:'cold', name:'Cold White', icon:'❄️', unlockLevel:2, color:0xd8ecff },
+  { id:'amber', name:'Amber', icon:'🟠', unlockLevel:4, color:0xffb347 },
+  { id:'violet', name:'Violet Beam', icon:'💜', unlockLevel:7, color:0xc49aff },
+  { id:'emerald', name:'Emerald Beam', icon:'💚', unlockLevel:10, color:0x7affb0 },
+];
+export const EMOTES = [
+  { id:0, name:'Wave', icon:'👋', unlockLevel:1 }, { id:1, name:'Point', icon:'👉', unlockLevel:1 },
+  { id:2, name:'Clap', icon:'👏', unlockLevel:3 }, { id:3, name:'Dance', icon:'💃', unlockLevel:5 },
+  { id:4, name:'Scared Shake', icon:'😱', unlockLevel:2 }, { id:5, name:'Thumbs Up', icon:'👍', unlockLevel:1 },
+];
+export const survivorById = id => SURVIVORS.find(x=>x.id===id) || SURVIVORS[0];
+export const torchById = id => TORCH_SKINS.find(x=>x.id===id) || TORCH_SKINS[0];
+export const WEATHERS = ['clear','rain','storm','fog','snow'];
 
 export const ACHIEVEMENTS = [
   { id: 'first_escape', name: 'First Escape', desc: 'Escape any map.', check: p => p.escapes >= 1 },
