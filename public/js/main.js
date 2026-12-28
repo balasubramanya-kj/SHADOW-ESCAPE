@@ -89,6 +89,9 @@ function renderInventory() {
     [profile.achievements.length + '/' + ACHIEVEMENTS.length, 'Achievements'],
   ];
   $('profile-stats').innerHTML = stats.map(([v, k]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
+  $('history-list').innerHTML = (profile.history || []).length
+    ? profile.history.slice(0, 12).map(h => `<div class="lb-row"><span class="lname">${modeById(h.mode).icon} ${modeById(h.mode).name}</span><span>${mapById(h.map).name} · ${h.escaped ? '✅ Escaped' : '💀 Caught'}</span><b>${h.xp} XP</b><span class="hint">${new Date(h.at).toLocaleDateString()}</span></div>`).join('')
+    : '<p class="hint">No matches yet.</p>';
   $('achievement-list').innerHTML = ACHIEVEMENTS.map(a => `
     <div class="ach ${profile.achievements.includes(a.id) ? 'unlocked' : ''}">
       <span style="font-size:24px">${profile.achievements.includes(a.id) ? '🏅' : '🔒'}</span>
@@ -113,6 +116,52 @@ async function renderLeaderboard() {
 }
 const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+let friendOnline = {};
+async function renderFriends() {
+  const list = profile.friends || [];
+  $('friends-list').innerHTML = list.length ? list.map(name => `
+    <div class="player-row"><span>${friendOnline[name] ? '🟢' : '⚪'}</span>
+      <span class="pname">${escapeHtml(name)}</span>
+      <span class="ptag">${friendOnline[name] ? 'online now' : 'offline'}</span>
+      <button class="icon-btn" data-invite-friend="${escapeHtml(name)}" title="Copy invite link">🔗 Invite</button>
+      <button class="icon-btn" data-remove-friend="${escapeHtml(name)}" title="Remove friend">✖</button>
+    </div>`).join('') : '<p class="hint">No friends yet. Add a survivor name above, or tap ⭐ next to a player in a lobby.</p>';
+  $('recent-list').innerHTML = (profile.recentPlayers || []).length ? profile.recentPlayers.map(name => `
+    <div class="player-row"><span>🧍</span><span class="pname">${escapeHtml(name)}</span>
+      <button class="icon-btn" data-add-recent="${escapeHtml(name)}">⭐ Add</button></div>`).join('')
+    : '<p class="hint">Players you meet in rooms will appear here.</p>';
+  document.querySelectorAll('[data-remove-friend]').forEach(b => b.onclick = () => {
+    profile.friends = profile.friends.filter(n => n !== b.dataset.removeFriend); saveProfile(profile); renderFriends();
+  });
+  document.querySelectorAll('[data-add-recent]').forEach(b => b.onclick = () => addFriend(b.dataset.addRecent));
+  document.querySelectorAll('[data-invite-friend]').forEach(b => b.onclick = async () => {
+    const link = location.origin + location.pathname + (room ? '?room=' + room.code : '');
+    try { await navigator.clipboard.writeText(link); toast('🔗 Invite link copied — send it to ' + b.dataset.inviteFriend); }
+    catch { toast('Invite link: ' + link, 6000); }
+  });
+  try {
+    await ensureNet();
+    net.emit('registerPresence', playerName());
+    net.emit('friendStatus', list);
+  } catch { /* offline: list still shows */ }
+}
+function addFriend(name) {
+  name = String(name || '').trim().slice(0, 16);
+  if (!name || name === profile.name) { toast("Enter a friend survivor name."); return; }
+  profile.friends = profile.friends || [];
+  if (!profile.friends.includes(name)) profile.friends.push(name);
+  saveProfile(profile); toast('⭐ ' + name + ' added to friends.');
+  renderFriends();
+}
+function noteRecentPlayers(players) {
+  profile.recentPlayers = profile.recentPlayers || [];
+  for (const pl of players || []) {
+    if (pl.name && pl.name !== profile.name && !profile.recentPlayers.includes(pl.name)) profile.recentPlayers.unshift(pl.name);
+  }
+  profile.recentPlayers = profile.recentPlayers.slice(0, 12);
+  saveProfile(profile);
+}
+
 // ---------- Networking / lobby ----------
 async function ensureNet() {
   if (!net) {
@@ -127,12 +176,16 @@ async function ensureNet() {
     net.on('chat', onChat);
     net.on('errorMsg', msg => { toast('⚠️ ' + msg); $('multi-status').textContent = msg; if ($('screen-lobby').classList.contains('active')) renderLobby(); });
     net.on('reportAck', msg => toast('🛡️ ' + msg, 4500));
+    net.on('friendStatus', d => { friendOnline = d || {}; if ($('screen-friends').classList.contains('active')) renderFriends(); });
+    net.on('teamMissions', missions => { if (game) game.teamMissions = missions; });
   }
   await net.connect();
   return net;
 }
 function onJoined(d) {
   room = d.room; myId = d.playerId; myToken = d.token;
+  noteRecentPlayers(room.players);
+  net?.emit('registerPresence', playerName());
   try { localStorage.setItem('shadowEscape.session', JSON.stringify({ code: d.code, token: d.token })); } catch {}
   if (d.reconnected && room.state === 'playing') {
     toast('🔁 Reconnected to your match!');
@@ -169,9 +222,10 @@ function renderLobby() {
       <span class="pname">${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${room.hostId === p.id ? ' 👑' : ''}</span>
       <span class="ptag">${p.connected ? '' : '📴 reconnecting…'}</span>
       <span class="${p.ready || room.hostId === p.id ? 'ready-yes' : 'ready-no'}">${room.hostId === p.id ? 'HOST' : p.ready ? '✔ READY' : '…'}</span>
-      ${p.id !== myId ? `<button class="icon-btn ${profile.blocked.includes(p.name) ? 'active' : ''}" data-block="${escapeHtml(p.name)}" title="Block/mute player">🚫</button>
+      ${p.id !== myId ? `<button class="icon-btn" data-friend="${escapeHtml(p.name)}" title="Add friend">⭐</button><button class="icon-btn ${profile.blocked.includes(p.name) ? 'active' : ''}" data-block="${escapeHtml(p.name)}" title="Block/mute player">🚫</button>
       <button class="icon-btn" data-report="${escapeHtml(p.name)}" title="Report player">⚑</button>` : ''}
     </div>`).join('');
+  document.querySelectorAll('[data-friend]').forEach(btn => btn.onclick = () => addFriend(btn.dataset.friend));
   document.querySelectorAll('[data-block]').forEach(btn => btn.onclick = () => {
     const name = btn.dataset.block;
     if (profile.blocked.includes(name)) { profile.blocked = profile.blocked.filter(n => n !== name); toast(name + ' unblocked.'); }
@@ -205,6 +259,7 @@ function onChat(m) {
   box.innerHTML += `<div><b>${escapeHtml(m.name)}:</b> ${escapeHtml(m.text)}</div>`;
   box.scrollTop = box.scrollHeight;
 }
+const joinPayload = extra => ({ name: playerName(), outfit: profile.outfit, look: profile.look, ...extra });
 async function joinFlow(action) {
   $('multi-status').textContent = 'Connecting…';
   try {
@@ -284,6 +339,8 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
             $('btn-note-close').onclick = () => { $('modal-note').classList.add('hidden'); done(); };
           },
           onPause: () => { if (game) { game.inputEnabled = false; $('modal-pause').classList.remove('hidden'); } },
+          onRadio: openRadio,
+          onChat: m => onChat(m),
           onEnd: onMatchEnd,
         },
       });
@@ -300,6 +357,21 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
       show('screen-menu');
     }
   }, 60);
+}
+const RADIO_MSGS = ['Monster near me!', 'I found a key!', 'Need help here!', 'Go to the exit!', 'Stay quiet…', 'Barricade this door!', 'Cure vial here!', 'Copy that.'];
+function openRadio() {
+  if (!game) return;
+  game.inputEnabled = false; game.unlockPointer();
+  $('radio-btns').innerHTML = RADIO_MSGS.map((m, i) => `<button class="mbtn small" data-radio="${i}">📻 ${m}</button>`).join('');
+  document.querySelectorAll('[data-radio]').forEach(b => b.onclick = () => {
+    game?.sendRadio(RADIO_MSGS[Number(b.dataset.radio)]);
+    closeRadio();
+  });
+  $('modal-radio').classList.remove('hidden');
+}
+function closeRadio() {
+  $('modal-radio').classList.add('hidden');
+  if (game) { game.inputEnabled = true; game.lockPointer(); }
 }
 function updateHUD(h) {
   $('hud-objective').textContent = h.objective;
@@ -322,6 +394,8 @@ function updateHUD(h) {
   const danger = $('hud-danger');
   danger.style.opacity = h.danger > 0.45 ? Math.min(1, h.danger) : 0;
   danger.textContent = h.chase ? '‼️' : '👁️';
+  $('hud-missions').innerHTML = (h.teamMissions || []).map(m =>
+    `<div>${m.progress >= m.goal ? '✅' : '⭐'} ${escapeHtml(m.label)} ${Math.min(m.progress, m.goal)}/${m.goal}</div>`).join('');
   const rw = $('revive-wrap');
   rw.classList.toggle('hidden', !(h.reviveProgress > 0));
   $('revive-fill').style.width = (h.reviveProgress * 100) + '%';
@@ -330,9 +404,9 @@ function onMatchEnd(result) {
   const map = mapById(lastMatch.mapId), monster = monsterById(lastMatch.monsterId);
   const applied = applyMatchResult(profile, {
     xp: result.xp, escaped: result.escaped, mapId: lastMatch.mapId,
-    keys: result.stats.keys, revives: result.stats.revives,
+    keys: result.stats.keys, revives: result.stats.revives, mode: lastMatch.modeId, monster: lastMatch.monsterId,
   });
-  if (lastMatch.multiplayer && net) net.emit('submitScore', { xp: result.xp, escaped: result.escaped, map: lastMatch.mapId, monster: lastMatch.monsterId });
+  if (lastMatch.multiplayer && net) net.emit('submitScore', { xp: result.xp, escaped: result.escaped, map: lastMatch.mapId, monster: lastMatch.monsterId, mode: lastMatch.modeId });
   refreshMenu();
   $('end-title').textContent = result.isMonster
     ? (result.reason === 'escaped' ? 'They Escaped…' : '👹 The Monster Wins!')
@@ -453,6 +527,13 @@ function init() {
   $('btn-characters').onclick = () => { renderCharacters(); show('screen-characters'); };
   $('btn-inventory').onclick = () => { renderInventory(); show('screen-inventory'); };
   $('btn-leaderboard').onclick = () => { renderLeaderboard(); show('screen-leaderboard'); };
+  $('btn-friends').onclick = () => { playerName(); renderFriends(); show('screen-friends'); };
+  $('btn-add-friend').onclick = () => { addFriend($('friend-name').value); $('friend-name').value = ''; };
+  $('btn-join-spectator').onclick = () => {
+    const code = $('join-code').value.trim().toUpperCase();
+    if (code.length < 4) { toast('Enter the 5-letter room code first.'); return; }
+    joinFlow(() => net.emit('joinRoom', joinPayload({ code, spectator: true, password: $('room-password').value.trim() || undefined })));
+  };
   $('btn-settings').onclick = () => show('screen-settings');
   $('btn-help').onclick = () => show('screen-help');
 
@@ -476,13 +557,13 @@ function init() {
     });
   };
 
-  $('btn-quick-join').onclick = () => joinFlow(() => net.emit('quickJoin', { name: playerName(), outfit: profile.outfit }));
-  $('btn-create-private').onclick = () => joinFlow(() => net.emit('createRoom', { name: playerName(), outfit: profile.outfit, isPublic: false }));
-  $('btn-create-public').onclick = () => joinFlow(() => net.emit('createRoom', { name: playerName(), outfit: profile.outfit, isPublic: true }));
+  $('btn-quick-join').onclick = () => joinFlow(() => net.emit('quickJoin', joinPayload()));
+  $('btn-create-private').onclick = () => joinFlow(() => net.emit('createRoom', joinPayload({ isPublic: false, password: $('room-password').value.trim() || undefined })));
+  $('btn-create-public').onclick = () => joinFlow(() => net.emit('createRoom', joinPayload({ isPublic: true, password: $('room-password').value.trim() || undefined })));
   $('btn-join-code').onclick = () => {
     const code = $('join-code').value.trim().toUpperCase();
     if (code.length < 4) { toast('Enter the 5-letter room code.'); return; }
-    joinFlow(() => net.emit('joinRoom', { code, name: playerName(), outfit: profile.outfit }));
+    joinFlow(() => net.emit('joinRoom', joinPayload({ code, password: $('room-password').value.trim() || undefined })));
   };
   $('join-code').addEventListener('keydown', e => { if (e.key === 'Enter') $('btn-join-code').click(); });
 
@@ -513,6 +594,7 @@ function init() {
   $('chat-input').addEventListener('keydown', e => { if (e.key === 'Enter') sendChat(); });
 
   // Pause / end
+  $('btn-radio-close').onclick = closeRadio;
   $('btn-pause').onclick = () => { if (game) { game.inputEnabled = false; game.unlockPointer(); $('modal-pause').classList.remove('hidden'); } };
   $('btn-resume').onclick = () => { $('modal-pause').classList.add('hidden'); if (game) { game.inputEnabled = true; game.lockPointer(); } };
   $('btn-pause-voice').onclick = toggleVoice;

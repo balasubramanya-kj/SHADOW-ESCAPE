@@ -7,6 +7,8 @@ const SETTINGS_KEY = 'shadowEscape.settings.v2';
 const DEFAULT_PROFILE = {
   name: '', xp: 0, level: 1, matches: 0, escapes: 0, keys: 0, revives: 0,
   outfit: 'default', achievements: [], escapedMaps: {}, localScores: [], blocked: [],
+  friends: [], recentPlayers: [], history: [], look: { survivor:'default', hair:'cap', backpack:'none', torch:'classic' },
+  missions: {}, statsExtra: { barricades:0, bottles:0, pings:0, emotes:0, tasks:0, winsByMode:{} },
 };
 const DEFAULT_SETTINGS = { quality: 'medium', volume: 0.8, sensitivity: 1.0, fpsMeter: true, invertY: false };
 
@@ -29,7 +31,10 @@ export function levelProgress(p) {
 }
 
 // Apply match results; returns {gained, newLevel, newAchievements, newOutfits}
-export function applyMatchResult(p, { xp, escaped, mapId, keys, revives }) {
+export function applyMatchResult(p, { xp, escaped, mapId, keys, revives, mode = 'classic', monster = '' }) {
+  p.history = p.history || [];
+  p.history.unshift({ mode, map: mapId, monster, escaped: !!escaped, xp, at: Date.now() });
+  p.history = p.history.slice(0, 40);
   const before = levelProgress(p).level;
   p.xp += xp; p.matches += 1; p.keys += keys || 0; p.revives += revives || 0;
   if (escaped) { p.escapes += 1; p.escapedMaps[mapId] = true; }

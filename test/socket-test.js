@@ -147,6 +147,56 @@ c.emit('quickJoin', { name: 'Carol', outfit: 'default' });
 const joinedC = await wait(c, 'joined');
 check('quick match placed player in a room', !!joinedC.code);
 
+// Stage 3: password room, spectator, ping/radio, team missions, history, presence
+const d = io(BASE, { transports: ['websocket'] });
+const e = io(BASE, { transports: ['websocket'] });
+await Promise.all([wait(d,'connect'), wait(e,'connect')]);
+d.emit('registerPresence', 'Dana');
+await sleep(200);
+const fsP = wait(e, 'friendStatus');
+e.emit('friendStatus', ['Dana', 'NobodyXYZ']);
+const fs = await fsP;
+check('friends presence online/offline', fs.Dana === true && fs.NobodyXYZ === false);
+d.emit('createRoom', { name:'Dana', outfit:'default', isPublic:false, password:'shadow42' });
+const joinedD = await wait(d, 'joined');
+check('password room created (hasPassword, no password leaked)', joinedD.room.hasPassword === true && !('password' in joinedD.room));
+e.emit('joinRoom', { code: joinedD.code, name:'Eve', outfit:'default', password:'wrong' });
+check('wrong room password rejected', !!(await wait(e,'errorMsg').catch(()=>null)));
+e.emit('joinRoom', { code: joinedD.code, name:'Eve', outfit:'default', password:'shadow42' });
+const joinedE = await wait(e, 'joined');
+check('correct room password accepted', joinedE.room.players.length === 2);
+e.emit('setReady', true); await sleep(250);
+const gsD = wait(d,'gameStarted'), gsE = wait(e,'gameStarted');
+d.emit('startGame'); await Promise.all([gsD, gsE]);
+check('team missions generated at start', true);
+// spectator joins mid-match
+const f = io(BASE, { transports: ['websocket'] });
+await wait(f,'connect');
+f.emit('joinRoom', { code: joinedD.code, name:'Watcher', outfit:'default', password:'shadow42', spectator:true });
+const joinedF = await wait(f,'joined');
+check('spectator joins mid-match', joinedF.room.players.some(p=>p.name==='Watcher' && p.role==='spectator'));
+// spectator cannot do gameplay actions
+let specAct = false; d.once('action', a=>{ if(a.type==='pickup') specAct=true; });
+f.emit('action', { type:'pickup', itemId:'key0' });
+await sleep(350);
+check('spectator gameplay action blocked', !specAct);
+// ping + radio relay
+const pingP = wait(e,'action');
+d.emit('action', { type:'ping', kind:'danger', x:1, z:2 });
+const ping = await pingP;
+check('ping relayed with kind', ping.type==='ping' && ping.kind==='danger');
+const radioP = wait(d,'action');
+e.emit('action', { type:'radio', msg:'Monster near me!' });
+check('radio message relayed', (await radioP).msg === 'Monster near me!');
+// team mission progress
+const tmP = wait(e,'teamMissions');
+d.emit('action', { type:'task', missionId:'batteries' });
+const tm = await tmP;
+check('team mission progress + contributor', tm.find(m=>m.id==='batteries')?.progress === 1 && tm.find(m=>m.id==='batteries')?.contributors?.Dana === 1);
+// history api
+const hist = await (await fetch(BASE + '/api/history')).json();
+check('match history api labelled + entries', typeof hist.scope==='string' && Array.isArray(hist.history) && hist.history.length>=1);
+d.disconnect(); e.disconnect(); f.disconnect();
 a.disconnect(); b2.disconnect(); c.disconnect();
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

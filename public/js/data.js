@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.2 — shared game data (original content only).
-export const VERSION = '2.2.0';
+// SHADOW ESCAPE V2.3 — shared game data (original content only).
+export const VERSION = '2.3.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,

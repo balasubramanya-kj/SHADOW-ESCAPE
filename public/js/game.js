@@ -16,6 +16,8 @@ export class Game {
     this.destroyed = false;
     this.quality = QUALITY[this.settings.quality] || QUALITY.medium;
     this.monsterPlayer = this.players.find(p => p.role === 'monster') || null;
+    this.isSpectator = this.players.find(p => p.id === this.myId)?.role === 'spectator';
+    this.pings = []; this.followId = null; this.teamMissions = [];
     this.isMonster = this.monsterPlayer?.id === this.myId;
     this.modeId = this.modeId || 'classic';
     this.mode = modeById(this.modeId);
@@ -63,12 +65,13 @@ export class Game {
       crouch: false, hidden: false, hideSpot: null, downed: false, dead: false, escaped: false,
       bleed: 60, selfReviveUsed: false, medkits: 0, moving: false, running: false,
       lastDamageAt: -99, attackCooldown: 0, reviveProgress: 0, stepAcc: 0,
-      sanity: 100, noise: 0, noisePulse: 0, injury: 0, hideSpotId: null,
+      sanity: 100, noise: 0, noisePulse: 0, injury: 0, hideSpotId: null, spectator: this.isSpectator,
       inv: { battery: 1, bandage: 0, medkit: 0, bottle: 0, plank: 0 },
       torchMalfunction: 0, torchMalTimer: 18 + Math.random() * 30, whisperTimer: 8,
       infected: false, infectTimer: 0, voteTarget: null, spectator: false,
     };
-    if (this.isMonster) this.player.flashlight = false;
+    if (this.isMonster || this.isSpectator) this.player.flashlight = false;
+    if (this.isSpectator) this.toast('👁️ Spectator mode: WASD fly, Tab follow player, P ping, Z radio. You cannot interact.');
 
     // Flashlight
     this.torch = new THREE.SpotLight(0xfff0d0, 60, 30, 0.62, 0.45, 1.4);
@@ -143,6 +146,45 @@ export class Game {
 
   toast(msg) { this.callbacks.onToast?.(msg); }
 
+  sendPing(kind = 'here') {
+    const p = this.player;
+    const x = kind === 'objective' ? this.world.puzzlePos.x : p.x - Math.sin(p.yaw) * 8;
+    const z = kind === 'objective' ? this.world.puzzlePos.z : p.z - Math.cos(p.yaw) * 8;
+    this.stats.pings++;
+    this.addPing({ kind, x, z, fromName: 'You' });
+    this.net?.emit('action', { type: 'ping', kind, x: +x.toFixed(1), z: +z.toFixed(1) });
+    audio.beep(true);
+  }
+  addPing({ kind, x, z, fromName }) {
+    const colors = { danger: 0xe23b4e, objective: 0xffd34d, help: 0x2eff8a, here: 0x6ac8ff };
+    const mesh = new THREE.Group();
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 7, 8),
+      new THREE.MeshBasicMaterial({ color: colors[kind] || colors.here, transparent: true, opacity: 0.75 }));
+    beam.position.y = 3.5; mesh.add(beam);
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.34, 12, 10),
+      new THREE.MeshBasicMaterial({ color: colors[kind] || colors.here }));
+    orb.position.y = 2.2; mesh.add(orb);
+    mesh.position.set(x, 0, z);
+    this.scene.add(mesh);
+    this.pings.push({ mesh, until: this.elapsed + 9, kind });
+    const labels = { danger: '⚠️ DANGER', objective: '🎯 Objective', help: '🆘 Help me', here: '📍 Here' };
+    this.toast(`${labels[kind] || '📍'} ping from ${fromName || 'teammate'}`);
+    audio.radioStatic(0.25);
+  }
+  sendRadio(msg) {
+    audio.radioStatic(0.6);
+    this.toast('📻 You: ' + msg);
+    this.net?.emit('action', { type: 'radio', msg });
+  }
+  taskDone(missionId) { this.net?.emit('action', { type: 'task', missionId }); }
+  cycleFollow() {
+    const ids = [...this.remotes.values()].filter(r => r.role !== 'monster').map(r => r.id);
+    if (!ids.length) { this.followId = null; return; }
+    const i = ids.indexOf(this.followId);
+    this.followId = ids[(i + 1) % ids.length];
+    const r = this.remotes.get(this.followId);
+    this.toast('👁️ Following ' + (r?.name || 'player') + ' (Tab to switch, move to free-cam)');
+  }
   setupModeEntities() {
     const { map } = this;
     this.npcMesh = null; this.companions = [];
@@ -197,6 +239,14 @@ export class Game {
       case 'nightshift': return o.escapeUnlocked ? '🏃 Shift over — ESCAPE!' : `🌙 Hour ${o.hour + 1}/4 · Tasks ${o.keysCollected}/${o.keysNeeded}${o.keysCollected >= o.keysNeeded ? ' · Solve terminal' : ''}`;
       case 'silent': return o.escapeUnlocked ? '🏃 ESCAPE quietly!' : `🤫 Stay silent · Keys ${o.keysCollected}/${o.keysNeeded}`;
       case 'double': return o.escapeUnlocked ? '🏃 ESCAPE — both are coming!' : `👹👹 Keys ${o.keysCollected}/${o.keysNeeded}`;
+      case 'ping':
+        this.addPing({ kind: a.kind, x: a.x, z: a.z, fromName: a.fromName });
+        break;
+      case 'radio':
+        audio.radioStatic(0.6);
+        this.toast('📻 ' + (a.fromName || 'Teammate') + ': ' + a.msg);
+        this.callbacks.onChat?.({ name: '📻 ' + (a.fromName || ''), text: a.msg });
+        break;
       case 'rescue': return !o.npc || o.npc.state === 'waiting' ? '🆘 Find the injured survivor (yellow)' : o.npc.state === 'following' ? (o.escapeUnlocked ? '🏃 Escort them to the green door!' : `🆘 Escorting… keys ${o.keysCollected}/${o.keysNeeded}`) : '🆘 Survivor safe!';
       case 'infection': return this.player.infected ? '🦠 You are INFECTED — hunt the survivors!' : o.escapeUnlocked ? '🏃 ESCAPE before you turn!' : `🦠 Keys ${o.keysCollected}/${o.keysNeeded} · cure vials save the turned`;
       case 'lastsignal': return o.signalPhase === 0 ? `📻 Radio parts ${o.keysCollected}/${o.keysNeeded}` : o.signalPhase === 1 ? '📻 Send the signal at the terminal!' : o.signalPhase === 2 ? `📡 DEFEND the transmitter! ${Math.ceil(o.defendTimer)}s` : '🏃 Signal sent — ESCAPE!';
@@ -241,6 +291,12 @@ export class Game {
       if (e.code === 'KeyT') this.voteOrSabotage();
       if (e.code === 'KeyU') this.useCure();
       if (e.code === 'KeyY' && this.awaitVoteConfirm) this.confirmVote();
+      if (e.code === 'KeyP') this.sendPing('here');
+      if (e.code === 'Digit1') this.sendPing('danger');
+      if (e.code === 'Digit2') this.sendPing('objective');
+      if (e.code === 'Digit3') this.sendPing('help');
+      if (e.code === 'KeyZ') this.callbacks.onRadio?.();
+      if (e.code === 'Tab') { e.preventDefault(); this.cycleFollow(); }
       if (e.code === 'Space') { this.pressJump(); e.preventDefault(); }
     }, sig);
     document.addEventListener('keyup', e => { this.keys[e.code] = false; }, sig);
@@ -272,6 +328,8 @@ export class Game {
         <button data-act="bandage" class="tbtn">BANDAGE</button>
         <button data-act="throw" class="tbtn">THROW</button>
         <button data-act="barricade" class="tbtn">BARRICADE</button>
+        <button data-act="ping" class="tbtn">PING</button>
+        <button data-act="radio" class="tbtn">RADIO</button>
       </div>`;
     this.container.appendChild(wrap);
     this.touchWrap = wrap;
@@ -322,6 +380,8 @@ export class Game {
         else if (act === 'bandage') this.useBandage();
         else if (act === 'throw') this.throwBottle();
         else if (act === 'barricade') this.barricadeAction();
+        else if (act === 'ping') this.sendPing('here');
+        else if (act === 'radio') this.callbacks.onRadio?.();
         else if (act === 'crouch') { this.touch.crouch = !this.touch.crouch; btn.classList.toggle('active', this.touch.crouch); }
         else if (act === 'run') { this.touch.run = !this.touch.run; btn.classList.toggle('active', this.touch.run); }
       }, { ...sig, passive: false });
@@ -344,13 +404,13 @@ export class Game {
     if (p.inv.bandage <= 0) { this.toast('No bandages. Find one in the map.'); return; }
     if (p.injury <= 0 && p.health >= 95) { this.toast('No injury to treat.'); return; }
     p.inv.bandage--; p.injury = Math.max(0, p.injury - 70); p.health = Math.min(100, p.health + 18);
-    this.stats.bandages++; audio.pickup(); this.toast('🩹 Bandaged. Limp eased.');
+    this.stats.bandages++; this.taskDone('heals'); audio.pickup(); this.toast('🩹 Bandaged. Limp eased.');
   }
   throwBottle() {
     const p = this.player;
     if (this.isMonster || p.hidden || p.downed || p.dead || p.escaped) return;
     if (p.inv.bottle <= 0) { this.toast('No noise bottles. Find one to distract it.'); return; }
-    p.inv.bottle--; this.stats.bottles++;
+    p.inv.bottle--; this.stats.bottles++; this.taskDone('bottles');
     const tx = p.x - Math.sin(p.yaw) * 9, tz = p.z - Math.cos(p.yaw) * 9;
     audio.bottleBreak(0);
     this.toast('🍾 Bottle shattered — it heard that.');
@@ -376,7 +436,7 @@ export class Game {
       return;
     }
     if (p.inv.plank <= 0) { this.toast('You need a plank to barricade. Search the map.'); audio.locked(); return; }
-    p.inv.plank--; this.stats.barricades++;
+    p.inv.plank--; this.stats.barricades++; this.taskDone('barricade');
     if (this.isHost) this.setBarricade(door.id, 100);
     this.net?.emit('action', { type: 'barricade', doorId: door.id, hp: 100 });
     audio.barricade(); this.toast('🪵 Door barricaded! It will take time to break through.');
@@ -413,7 +473,7 @@ export class Game {
   useMedkit() {
     const p = this.player;
     if (p.medkits > 0 && p.health < 100 && !p.downed && !p.dead) {
-      p.medkits--; p.inv.medkit = p.medkits; p.health = Math.min(100, p.health + 55);
+      p.medkits--; p.inv.medkit = p.medkits; p.health = Math.min(100, p.health + 55); this.taskDone('heals');
       audio.pickup(); this.toast('Medkit used. Health restored.');
     } else if (p.medkits <= 0) this.toast('No medkits. Find one in the map.');
   }
@@ -465,6 +525,7 @@ export class Game {
 
   pressInteract() {
     if (!this.inputEnabled || this.objectives.ended) return;
+    if (this.isSpectator || this.player.spectator) { this.toast('👁️ Spectators cannot interact. Tab = follow, P = ping.'); return; }
     const it = this.nearestInteractable();
     if (!it) return;
     const p = this.player;
@@ -487,7 +548,7 @@ export class Game {
         p.hidden = true; p.hideSpot = it.hide; p.hideSpotId = it.hide.id;
         if (it.hide.type === 'locker') { p.x = it.hide.hideX; p.z = it.hide.hideZ; }
         else { p.x = it.hide.x; p.z = it.hide.z; }
-        audio.door(false);
+        audio.door(false); this.taskDone('hides');
         this.toast(it.hide.type === 'locker' ? 'Hidden in locker. Stay quiet…' : 'Hidden under the bed. Stay quiet…');
         break;
       }
@@ -600,7 +661,7 @@ export class Game {
   grantItem(type) {
     const p = this.player;
     if (type === 'key') { this.stats.keys++; this.toast(`${this.map.puzzle === 'sequence' ? 'Fuse' : 'Key'} collected (${this.objectives.keysCollected}/${this.objectives.keysNeeded})`); }
-    if (type === 'battery') { p.inv.battery++; this.toast('🔋 Spare battery in inventory. Press R to swap when low.'); }
+    if (type === 'battery') { p.inv.battery++; this.taskDone('batteries'); this.toast('🔋 Spare battery in inventory. Press R to swap when low.'); }
     if (type === 'medkit') { p.medkits++; p.inv.medkit = p.medkits; this.toast('Medkit picked up. Press H to heal.'); }
     if (type === 'bandage') { p.inv.bandage++; this.toast('🩹 Bandage picked up. Press B to treat injury.'); }
     if (type === 'bottle') { p.inv.bottle++; this.toast('🍾 Noise bottle picked up. Press G to throw & distract.'); }
@@ -990,6 +1051,24 @@ export class Game {
 
   updatePlayer(dt) {
     const p = this.player;
+    if (this.isSpectator || p.spectator || p.dead) {
+      // free-cam / follow cam
+      const k = this.keys;
+      if (this.followId && this.remotes.has(this.followId) && !k.KeyW && !k.KeyA && !k.KeyS && !k.KeyD) {
+        const r = this.remotes.get(this.followId);
+        p.x = r.x + Math.sin(r.yaw) * 4; p.z = r.z + Math.cos(r.yaw) * 4; p.yaw = r.yaw; p.y = 1.2;
+      } else {
+        if (k.KeyW || k.ArrowUp) { p.x -= Math.sin(p.yaw) * 9 * dt; p.z -= Math.cos(p.yaw) * 9 * dt; }
+        if (k.KeyS || k.ArrowDown) { p.x += Math.sin(p.yaw) * 9 * dt; p.z += Math.cos(p.yaw) * 9 * dt; }
+        if (k.KeyA) { p.x -= Math.cos(p.yaw) * 9 * dt; p.z += Math.sin(p.yaw) * 9 * dt; }
+        if (k.KeyD) { p.x += Math.cos(p.yaw) * 9 * dt; p.z -= Math.sin(p.yaw) * 9 * dt; }
+        if (k.Space) p.y = Math.min(8, p.y + 5 * dt);
+        if (k.KeyC) p.y = Math.max(0, p.y - 5 * dt);
+        p.x += this.touch.joyX * 7 * dt; p.z += this.touch.joyY * 7 * dt;
+      }
+      p.moving = false; p.noise = 0;
+      return;
+    }
     p.attackCooldown = Math.max(0, p.attackCooldown - dt);
     if (p.dead || p.escaped) { p.moving = false; return; }
     const k = this.keys;
@@ -1207,7 +1286,7 @@ export class Game {
     this.world.update(dt, this.elapsed);
 
     // camera
-    const eye = p.hidden ? (p.hideSpot?.type === 'bed' ? 0.45 : 1.45) : p.downed ? 0.55 : p.crouch ? 1.05 : 1.66;
+    const eye = (this.isSpectator || p.spectator || p.dead) ? 2.6 + p.y : p.hidden ? (p.hideSpot?.type === 'bed' ? 0.45 : 1.45) : p.downed ? 0.55 : p.crouch ? 1.05 : 1.66;
     const bob = p.moving && p.y <= 0 ? Math.sin(this.elapsed * (p.running ? 11 : 8)) * 0.035 : 0;
     this.camera.position.set(p.x, eye + p.y + bob, p.z);
     this.camera.rotation.order = 'YXZ';
@@ -1251,6 +1330,12 @@ export class Game {
       if (this.thunderTimer <= 0) { this.thunderTimer = 9 + Math.random() * 16; audio.thunder(); }
     }
 
+    for (let i = this.pings.length - 1; i >= 0; i--) {
+      const pg = this.pings[i];
+      pg.mesh.rotation.y += dt * 2;
+      pg.mesh.position.y = Math.sin(this.elapsed * 3) * 0.15;
+      if (this.elapsed > pg.until) { this.scene.remove(pg.mesh); this.pings.splice(i, 1); }
+    }
     // ---- mode systems ----
     if (!this.objectives.ended) {
       const o = this.objectives;
@@ -1347,7 +1432,7 @@ export class Game {
         isMonster: this.isMonster, escaped: p.escaped, dead: p.dead,
         sanity: Math.round(p.sanity), noise: p.noise, injury: Math.round(p.injury),
         inv: { ...p.inv }, invUsed: this.invUsed(), invSlots: INVENTORY_SLOTS,
-        torchMalfunction: p.torchMalfunction > 0, difficulty: this.difficulty.label, mode: this.mode.name, infected: p.infected,
+        torchMalfunction: p.torchMalfunction > 0, difficulty: this.difficulty.label, mode: this.mode.name, infected: p.infected, teamMissions: this.teamMissions, spectator: this.isSpectator || p.spectator,
       });
     }
 

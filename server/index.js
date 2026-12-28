@@ -1,4 +1,4 @@
-// SHADOW ESCAPE V2.2 server — Express static + Socket.IO multiplayer.
+// SHADOW ESCAPE V2.3 server — Express static + Socket.IO multiplayer.
 // Host-authoritative gameplay: the room host runs monster AI + objectives and
 // broadcasts state; the server validates room rules and relays transforms.
 import express from 'express';
@@ -11,7 +11,7 @@ import { persistence } from './persistence.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-export const VERSION = '2.2.0';
+export const VERSION = '2.3.0';
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
@@ -24,6 +24,10 @@ app.use(express.static(join(__dirname, '..', 'public'), {
 app.get('/health', (req, res) => {
   res.json({ ok: true, game: 'SHADOW ESCAPE', version: VERSION, persistence: persistence.mode, rooms: rooms.rooms.size, uptime: Math.round(process.uptime()) });
 });
+app.get('/api/history', (req, res) => {
+  res.json({ scope: persistence.mongo ? 'global (MongoDB)' : 'live server session only (in-memory, resets on restart)',
+    history: persistence.matchHistory.slice(0, 30) });
+});
 app.get('/api/leaderboard', async (req, res) => {
   const scores = await persistence.topScores(20);
   res.json({
@@ -35,6 +39,14 @@ app.get('/api/leaderboard', async (req, res) => {
 const httpServer = createServer(app);
 const io = new Server(httpServer, { cors: { origin: '*' } });
 const rooms = new RoomManager();
+const presence = new Map(); // survivor name -> socket id (session friends presence, no accounts)
+const TEAM_MISSIONS = [
+  { id:'batteries', label:'Collect 3 batteries as a team', goal:3 },
+  { id:'barricade', label:'Barricade 2 doors', goal:2 },
+  { id:'bottles', label:'Throw 3 noise bottles', goal:3 },
+  { id:'heals', label:'Use 2 bandages/medkits', goal:2 },
+  { id:'hides', label:'Hide from the monster 3 times', goal:3 },
+];
 
 const BAD_WORDS = ['fuck', 'shit', 'bitch', 'nigger', 'faggot', 'rape'];
 function cleanChat(text) {
@@ -65,7 +77,12 @@ io.on('connection', (socket) => {
     sendRoom();
   }
 
-  socket.on('createRoom', (d = {}) => enter(rooms.create({ name: d.name, outfit: d.outfit, isPublic: d.isPublic })));
+  socket.on('createRoom', (d = {}) => enter(rooms.create({ name: d.name, outfit: d.outfit, look: d.look, isPublic: d.isPublic, password: d.password })));
+  socket.on('registerPresence', (name) => { const n = String(name||'').slice(0,16); if (n) presence.set(n, socket.id); });
+  socket.on('friendStatus', (names) => {
+    const list = Array.isArray(names) ? names.slice(0, 50).map(n => String(n).slice(0,16)) : [];
+    socket.emit('friendStatus', Object.fromEntries(list.map(n => [n, presence.has(n)])));
+  });
   socket.on('joinRoom', (d = {}) => enter(rooms.join(d.code, d)));
   socket.on('quickJoin', (d = {}) => enter(rooms.quickJoin(d)));
 
@@ -79,6 +96,7 @@ io.on('connection', (socket) => {
 
   socket.on('setReady', (ready) => { if (player) { player.ready = !!ready; sendRoom(); } });
   socket.on('setOutfit', (outfit) => { if (player) { player.outfit = String(outfit).slice(0, 24); sendRoom(); } });
+  socket.on('setLook', (look) => { if (player && look && typeof look === 'object') { player.look = { survivor:String(look.survivor||'default').slice(0,24), hair:String(look.hair||'cap').slice(0,24), backpack:String(look.backpack||'none').slice(0,24), torch:String(look.torch||'classic').slice(0,24) }; sendRoom(); } });
 
   socket.on('setRole', (role) => {
     if (!room || !player) return;
@@ -87,7 +105,8 @@ io.on('connection', (socket) => {
       if (taken) return fail('Monster role already taken in this room.');
       if (room.players.size < 2) return fail('Monster-vs-survivors needs at least 2 players.');
     }
-    player.role = role === 'monster' ? 'monster' : 'survivor';
+    player.role = role === 'monster' ? 'monster' : role === 'spectator' ? 'spectator' : 'survivor';
+    player.ready = player.role === 'spectator' ? true : player.ready;
     sendRoom();
   });
 
@@ -104,9 +123,10 @@ io.on('connection', (socket) => {
     if (!room || !player) return;
     if (room.hostId !== player.id) return fail('Only the host can start the match.');
     if (room.players.size > MAX_PLAYERS) return fail('Too many players.');
-    const unready = [...room.players.values()].filter(p => p.connected && p.id !== player.id && !p.ready);
+    const unready = [...room.players.values()].filter(p => p.connected && p.id !== player.id && !p.ready && p.role !== 'spectator');
     if (unready.length) return fail('Waiting for: ' + unready.map(p => p.name).join(', ') + ' to ready up.');
     room.state = 'playing';
+    room.teamMissions = TEAM_MISSIONS.map(m => ({ ...m, progress: 0, contributors: {} }));
     room.seed = Math.floor(Math.random() * 1e9);
     room.lastHostState = null;
     for (const p of room.players.values()) { p.ready = false; p.state = null; }
@@ -123,7 +143,7 @@ io.on('connection', (socket) => {
 
   // Transform sync (validated/clamped, relayed to room).
   socket.on('playerState', (s = {}) => {
-    if (!room || !player) return;
+    if (!room || !player || player.role === 'spectator') return;
     player.state = {
       x: clampNum(s.x, -200, 200), y: clampNum(s.y, -5, 20), z: clampNum(s.z, -200, 200),
       yaw: clampNum(s.yaw, -Math.PI * 2, Math.PI * 2),
@@ -150,6 +170,27 @@ io.on('connection', (socket) => {
   // Relayed to the whole room; the host arbitrates objective-changing ones.
   socket.on('action', (a = {}) => {
     if (!room || !player) return;
+    if (player.role === 'spectator' && !['ping','radio','emote'].includes(a.type)) return; // spectators cannot affect gameplay
+    if (a.type === 'task') {
+      const m = room.teamMissions.find(x => x.id === a.missionId);
+      if (m && m.progress < m.goal) {
+        m.progress++; m.contributors[player.name] = (m.contributors[player.name] || 0) + 1;
+        io.to(room.code).emit('teamMissions', room.teamMissions);
+        if (m.progress >= m.goal) io.to(room.code).emit('chat', { from:'sys', name:'⭐ TEAM', text:'Mission complete: ' + m.label, at: Date.now() });
+      }
+      return;
+    }
+    if (a.type === 'ping') {
+      const now = Date.now();
+      if (now - (player.lastPingAt || 0) < 1200) return;
+      player.lastPingAt = now;
+      a = { type:'ping', kind:['danger','objective','help','here'].includes(a.kind)?a.kind:'here',
+            x: clampNum(a.x,-200,200), z: clampNum(a.z,-200,200) };
+    }
+    if (a.type === 'radio') {
+      a = { type:'radio', msg: cleanChat(a.msg).slice(0, 60) };
+      if (!a.msg) return;
+    }
     const allowed = ['pickup','pickupDenied','door','puzzleSolved','revive','monsterHit','escape','downed','fakeSound','note','noise','barricade','push','ping','radio','emote','vote','sabotage','cure','rescue','signal','task','infect','traitorReveal'];
     if (!allowed.includes(a.type)) return;
     socket.to(room.code).emit('action', { ...a, from: player.id, fromName: player.name });
@@ -180,10 +221,13 @@ io.on('connection', (socket) => {
       name: player.name, xp: clampNum(s.xp, 0, 5000), escaped: !!s.escaped,
       map: String(s.map || '').slice(0, 24), monster: String(s.monster || '').slice(0, 24),
     });
+    await persistence.addHistory({ name: player.name, xp: clampNum(s.xp,0,5000), escaped: !!s.escaped,
+      map: String(s.map||'').slice(0,24), monster: String(s.monster||'').slice(0,24), mode: String(s.mode||'classic').slice(0,32) });
     socket.emit('scoreAck', true);
   });
 
   socket.on('disconnect', () => {
+    for (const [n, id] of presence) if (id === socket.id) presence.delete(n);
     if (room && player) { rooms.disconnect(room, player); sendRoom(); }
   });
 });

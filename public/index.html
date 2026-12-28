@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.2 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.3 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.2.0">
+<link rel="stylesheet" href="css/style.css?v=2.3.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -40,11 +40,12 @@
       <button class="mbtn" id="btn-characters">🧍&nbsp; CHARACTERS</button>
       <button class="mbtn" id="btn-inventory">🎒&nbsp; INVENTORY</button>
       <button class="mbtn" id="btn-leaderboard">🏆&nbsp; LEADERBOARD</button>
+      <button class="mbtn" id="btn-friends">⭐&nbsp; FRIENDS</button>
       <button class="mbtn" id="btn-settings">⚙️&nbsp; SETTINGS</button>
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.2.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.3.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -74,6 +75,7 @@
   <div class="panel">
     <h2>Multiplayer</h2>
     <p class="hint">Real-time co-op for 1–6 players. Create a private room and share the code, join with a code, or get matched instantly.</p>
+    <div class="join-row"><input id="room-password" maxlength="32" placeholder="Room password (optional)" autocomplete="off" style="text-transform:none;letter-spacing:normal"></div>
     <button class="mbtn primary" id="btn-quick-join">⚡ Quick Match</button>
     <button class="mbtn" id="btn-create-private">🔒 Create Private Room</button>
     <button class="mbtn" id="btn-create-public">🌐 Create Public Room</button>
@@ -81,6 +83,7 @@
       <input id="join-code" maxlength="5" placeholder="ROOM CODE" autocomplete="off" style="text-transform:uppercase">
       <button class="mbtn" id="btn-join-code">Join</button>
     </div>
+    <button class="mbtn small" id="btn-join-spectator">👁️ Join as Spectator</button>
     <p class="hint" id="multi-status"></p>
     <button class="mbtn small" data-back>← Back</button>
   </div>
@@ -104,6 +107,7 @@
         <select id="lobby-role">
           <option value="survivor">🧍 Survivor (co-op vs AI)</option>
           <option value="monster">👹 Play as the Monster</option>
+          <option value="spectator">👁️ Spectator</option>
         </select>
       </label>
     </div>
@@ -139,6 +143,8 @@
   <div class="panel wide">
     <h2>Inventory &amp; Profile</h2>
     <div id="profile-stats" class="stat-grid"></div>
+    <h3>Match History (this device)</h3>
+    <div id="history-list" class="lb-list"></div>
     <h3>Achievements</h3>
     <div id="achievement-list" class="achievement-list"></div>
     <p class="hint">Progression is saved on this device (localStorage). In-match items — keys, batteries, medkits — are found inside each map.</p>
@@ -154,6 +160,22 @@
     <div id="lb-server" class="lb-list"></div>
     <h3>Your matches (this device)</h3>
     <div id="lb-local" class="lb-list"></div>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ FRIENDS ============ -->
+<section id="screen-friends" class="screen">
+  <div class="panel wide">
+    <h2>⭐ Friends</h2>
+    <p class="hint">Friends are saved on this device by survivor name (no accounts). “Online” means connected to this game server right now. Share invite links to play together.</p>
+    <div class="join-row">
+      <input id="friend-name" maxlength="16" placeholder="Friend's survivor name" autocomplete="off" style="text-transform:none;letter-spacing:normal">
+      <button class="mbtn" id="btn-add-friend">Add Friend</button>
+    </div>
+    <div id="friends-list" class="player-list"></div>
+    <h3>Recent players</h3>
+    <div id="recent-list" class="player-list"></div>
     <button class="mbtn" data-back>← Back</button>
   </div>
 </section>
@@ -223,6 +245,7 @@
       <div class="bar-row"><span>🧠</span><div class="bar"><div id="bar-sanity" class="fill sanity"></div></div></div>
       <div class="bar-row"><span>🔊</span><div class="bar"><div id="bar-noise" class="fill noise"></div></div><span id="hud-injury"></span></div>
       <div id="hud-inventory"></div>
+      <div id="hud-missions"></div>
     </div>
     <div id="hud-fps"></div>
     <button id="btn-pause" class="hud-btn">⏸</button>
@@ -245,6 +268,15 @@
     <h2>📄 Torn Note</h2>
     <p class="note-text">"…the code… don't forget…<br><b id="note-code"></b><br>…it watches the office door…"</p>
     <button class="mbtn primary" id="btn-note-close">Memorised</button>
+  </div>
+</div>
+
+<div id="modal-radio" class="modal hidden">
+  <div class="modal-card">
+    <h2>📻 Walkie-Talkie</h2>
+    <p class="hint">Quick radio messages to your team (with static, of course).</p>
+    <div id="radio-btns" class="row-btns"></div>
+    <button class="mbtn small" id="btn-radio-close">Close</button>
   </div>
 </div>
 
@@ -276,6 +308,6 @@
 <div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
 <div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
 
-<script type="module" src="js/main.js?v=2.2.0"></script>
+<script type="module" src="js/main.js?v=2.3.0"></script>
 </body>
 </html>

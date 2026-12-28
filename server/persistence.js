@@ -13,6 +13,7 @@ export const persistence = {
   redis: null,
   sessionScores: [], // {name, xp, escaped, map, monster, at}
   reports: [],       // {from, target, reason, at}
+  matchHistory: [],  // server-session match results
 
   async init() {
     if (process.env.MONGODB_URI) {
@@ -63,6 +64,13 @@ export const persistence = {
     return this.sessionScores.slice(0, limit);
   },
 
+  async addHistory(entry) {
+    const e = { ...entry, at: Date.now() };
+    this.matchHistory.unshift(e);
+    this.matchHistory = this.matchHistory.slice(0, 50);
+    if (this.mongo) { try { await this.mongo.collection('history').insertOne(e); } catch {} }
+    return e;
+  },
   async addReport(report) {
     const entry = { ...report, at: Date.now() };
     this.reports.push(entry);

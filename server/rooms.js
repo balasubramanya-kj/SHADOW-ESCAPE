@@ -15,33 +15,36 @@ export class RoomManager {
     return code;
   }
 
-  create({ name, outfit, isPublic }) {
+  create({ name, outfit, isPublic, password, look }) {
     const code = this.makeCode();
     const room = {
       code, isPublic: !!isPublic, state: 'lobby', // lobby | playing
       settings: { map: 'hospital', monster: 'shadow', difficulty: 'normal', mode: 'classic' },
       hostId: null, players: new Map(), seed: null,
+      password: password ? String(password).slice(0, 32) : null,
+      teamMissions: [],
       lastHostState: null, createdAt: Date.now(),
     };
     this.rooms.set(code, room);
-    const player = this.addPlayer(room, { name, outfit });
+    const player = this.addPlayer(room, { name, outfit, look });
     room.hostId = player.id;
     return { room, player };
   }
 
-  addPlayer(room, { name, outfit }) {
+  addPlayer(room, { name, outfit, look, spectator }) {
     const player = {
       id: randomUUID().slice(0, 8), token: randomUUID(),
       name: String(name || 'Survivor').slice(0, 16) || 'Survivor',
       outfit: String(outfit || 'default').slice(0, 24),
-      role: 'survivor', ready: false, connected: true, socketId: null,
+      look: look && typeof look === 'object' ? { survivor: String(look.survivor||'default').slice(0,24), hair: String(look.hair||'cap').slice(0,24), backpack: String(look.backpack||'none').slice(0,24), torch: String(look.torch||'classic').slice(0,24) } : null,
+      role: spectator ? 'spectator' : 'survivor', ready: !!spectator, connected: true, socketId: null,
       state: null, disconnectedAt: null,
     };
     room.players.set(player.id, player);
     return player;
   }
 
-  join(code, { name, outfit, token }) {
+  join(code, { name, outfit, token, password, look, spectator }) {
     const room = this.rooms.get(String(code || '').toUpperCase());
     if (!room) return { error: 'Room not found. Check the code.' };
     // Reconnect with token restores the same seat.
@@ -50,20 +53,24 @@ export class RoomManager {
         if (p.token === token) { p.connected = true; p.disconnectedAt = null; return { room, player: p, reconnected: true }; }
       }
     }
-    if (room.state === 'playing') return { error: 'Match already in progress. Rejoin with your original device, or wait for the lobby.' };
-    if (room.players.size >= MAX_PLAYERS) return { error: 'Room is full (6 players).' };
-    const player = this.addPlayer(room, { name, outfit });
+    if (room.password && String(password || '') !== room.password) return { error: 'Wrong room password.' };
+    if (room.state === 'playing' && !spectator) return { error: 'Match already in progress. Join as spectator, rejoin with your original device, or wait for the lobby.' };
+    const active = [...room.players.values()].filter(p => p.role !== 'spectator').length;
+    const specs = [...room.players.values()].filter(p => p.role === 'spectator').length;
+    if (!spectator && active >= MAX_PLAYERS) return { error: 'Room is full (6 players).' };
+    if (spectator && specs >= 6) return { error: 'Spectator seats full.' };
+    const player = this.addPlayer(room, { name, outfit, look, spectator });
     return { room, player };
   }
 
-  quickJoin({ name, outfit }) {
+  quickJoin({ name, outfit, look }) {
     for (const room of this.rooms.values()) {
-      if (room.isPublic && room.state === 'lobby' && room.players.size < MAX_PLAYERS) {
-        const player = this.addPlayer(room, { name, outfit });
+      if (room.isPublic && !room.password && room.state === 'lobby' && [...room.players.values()].filter(p=>p.role!=='spectator').length < MAX_PLAYERS) {
+        const player = this.addPlayer(room, { name, outfit, look });
         return { room, player };
       }
     }
-    return this.create({ name, outfit, isPublic: true });
+    return this.create({ name, outfit, look, isPublic: true });
   }
 
   disconnect(room, player) {
@@ -100,10 +107,11 @@ export class RoomManager {
 
   publicState(room) {
     return {
-      code: room.code, isPublic: room.isPublic, state: room.state,
+      code: room.code, isPublic: room.isPublic, hasPassword: !!room.password, state: room.state,
+      teamMissions: room.teamMissions,
       settings: room.settings, hostId: room.hostId, seed: room.seed,
       players: [...room.players.values()].map(p => ({
-        id: p.id, name: p.name, outfit: p.outfit, role: p.role,
+        id: p.id, name: p.name, outfit: p.outfit, look: p.look, role: p.role,
         ready: p.ready, connected: p.connected,
       })),
     };
