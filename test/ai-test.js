@@ -131,5 +131,34 @@ console.log('== Monster AI ==');
   check('blind monster ignores silent visible player', ai.detectionOf(player(3,0,{noise:0.02,flashlight:true}))===0);
   check('blind monster hears loud player', ai.detectionOf(player(10,0,{noise:1,moving:true,running:true}))>0.3);
 }
+// v2.7: UV slow on The Shadow (apply, speed cut, cooldown, serialize)
+{
+  const ai = new MonsterAI(def('shadow'), stubWorld()); ai.pos = { x: 0, z: 0 };
+  check('UV slow applies to The Shadow', ai.applyUvSlow() === true && ai.uvSlowed);
+  check('UV slow cannot re-trigger during cooldown (no permastun)', ai.applyUvSlow() === false);
+  const s = ai.serialize();
+  check('UV slowed state serializes for co-op', s.uvSlowed === true);
+  // chase speed while slowed vs after expiry
+  const mk = () => { const a = new MonsterAI(def('shadow'), stubWorld()); a.pos = { x: 0, z: 0 }; a.speedMul = 1; return a; };
+  const slowed = mk(); slowed.applyUvSlow();
+  const fast = mk();
+  for (let i = 0; i < 20; i++) { slowed.update(0.05, [player(14, 0, { flashlight: true })]); fast.update(0.05, [player(14, 0, { flashlight: true })]); }
+  check('UV-slowed Shadow covers much less ground', slowed.pos.x < fast.pos.x * 0.65);
+  for (let i = 0; i < 200; i++) slowed.update(0.05, [player(-25, -20)]); // 10s: slow+cooldown expire
+  check('UV slow + cooldown expire, can apply again', slowed.applyUvSlow() === true);
+  const other = new MonsterAI(def('stalker'), stubWorld());
+  check('UV slow does NOT affect other monsters', other.applyUvSlow() === false && !other.uvSlowed);
+}
+// v2.7: Quiet Step perk noise reduction respected by hearing
+{
+  const wall = [{ minX: 1.8, maxX: 2.2, minZ: -10, maxZ: 10 }];
+  const ai = new MonsterAI(def('stalker'), stubWorld(wall)); ai.pos = { x: 0, z: 0 };
+  const loud = ai.detectionOf(player(14, 0, { noise: 0.9, running: true, moving: true }));
+  const quiet = ai.detectionOf(player(14, 0, { noise: 0.9 * 0.55, running: true, moving: true })); // Quiet Step x0.55
+  check('Quiet Step noise heard much less through wall', loud > 0.2 && quiet < loud);
+  const blind = new MonsterAI(def('shadow'), stubWorld(), { blind: true }); blind.pos = { x: 0, z: 0 };
+  check('Quiet Step can drop below blind-monster hearing', blind.detectionOf(player(18, 0, { noise: 0.9, moving: true })) > 0
+    && blind.detectionOf(player(18, 0, { noise: 0.9 * 0.55, moving: true })) === 0);
+}
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

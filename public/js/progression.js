@@ -1,5 +1,5 @@
 // Local progression (localStorage). Labelled honestly in UI as this-device data.
-import { ACHIEVEMENTS, OUTFITS } from './data.js';
+import { ACHIEVEMENTS, OUTFITS, PERKS } from './data.js';
 
 const KEY = 'shadowEscape.profile.v2';
 const SETTINGS_KEY = 'shadowEscape.settings.v2';
@@ -8,9 +8,9 @@ const DEFAULT_PROFILE = {
   name: '', xp: 0, level: 1, matches: 0, escapes: 0, keys: 0, revives: 0,
   outfit: 'default', achievements: [], escapedMaps: {}, localScores: [], blocked: [],
   friends: [], recentPlayers: [], history: [], look: { survivor:'default', hair:'cap', backpack:'none', torch:'classic' },
-  missions: {}, statsExtra: { barricades:0, bottles:0, pings:0, emotes:0, tasks:0, winsByMode:{} },
+  perks: [], missions: {}, statsExtra: { barricades:0, bottles:0, pings:0, emotes:0, tasks:0, winsByMode:{} },
 };
-const DEFAULT_SETTINGS = { quality: 'auto', volume: 0.8, sensitivity: 1.0, fpsMeter: true, invertY: false, hd: true, fpsTarget: 60, resolution: 100 };
+const DEFAULT_SETTINGS = { quality: 'auto', volume: 0.8, sensitivity: 1.0, fpsMeter: true, invertY: false, hd: true, fpsTarget: 60, resolution: 100, hallucinations: true, heartbeatPulse: true };
 
 export function loadProfile() {
   try {
@@ -23,6 +23,8 @@ export function loadProfile() {
     if (!p.escapedMaps || typeof p.escapedMaps !== 'object') p.escapedMaps = {};
     if (!p.look || typeof p.look !== 'object') p.look = { ...DEFAULT_PROFILE.look };
     if (!Number.isFinite(p.xp) || p.xp < 0) p.xp = 0;
+    const perkIds = PERKS.map(x => x.id);
+    p.perks = Array.isArray(p.perks) ? [...new Set(p.perks.filter(id => perkIds.includes(id)))].slice(0, 2) : [];
     return p;
   } catch { return { ...DEFAULT_PROFILE }; }
 }
@@ -35,6 +37,8 @@ export function loadSettings() {
     s.resolution = Math.max(50, Math.min(100, Number(s.resolution) || 100));
     s.volume = Math.max(0, Math.min(1, Number(s.volume) || 0.8));
     s.sensitivity = Math.max(0.4, Math.min(2, Number(s.sensitivity) || 1));
+    s.hallucinations = s.hallucinations !== false;
+    s.heartbeatPulse = s.heartbeatPulse !== false;
     return s;
   } catch { return { ...DEFAULT_SETTINGS }; }
 }
@@ -127,10 +131,11 @@ export function applyMatchResult(p, { xp, escaped, mapId, keys, revives, mode = 
     if (!p.achievements.includes(a.id) && a.check(p)) { p.achievements.push(a.id); newAchievements.push(a); }
   }
   const newOutfits = OUTFITS.filter(o => o.unlockLevel > before && o.unlockLevel <= prog.level);
+  const newPerks = PERKS.filter(pk => pk.unlockLevel > before && pk.unlockLevel <= prog.level);
   p.localScores.unshift({ name: p.name || 'Survivor', xp, escaped: !!escaped, map: mapId, at: Date.now() });
   p.localScores = p.localScores.slice(0, 30);
   saveProfile(p);
-  return { gained: xp, newLevel: prog.level > before ? prog.level : null, newAchievements, newOutfits };
+  return { gained: xp, newLevel: prog.level > before ? prog.level : null, newAchievements, newOutfits, newPerks };
 }
 
 export function isOutfitUnlocked(p, outfit) { return levelProgress(p).level >= outfit.unlockLevel; }

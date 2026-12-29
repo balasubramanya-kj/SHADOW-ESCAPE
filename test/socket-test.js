@@ -1,7 +1,7 @@
 // Automated tests: data integrity + two-client Socket.IO multiplayer flow.
 // Usage: start server (PORT=3100 npm start), then: BASE=http://localhost:3100 npm test
 import { io } from 'socket.io-client';
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, seasonalEvent, QUALITY } from '../public/js/data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, PERKS, CCTV_MAPS, seasonalEvent, QUALITY } from '../public/js/data.js';
 import { readFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://localhost:3100';
@@ -35,6 +35,15 @@ check('4 AI difficulties defined', Object.keys(DIFFICULTIES).length === 4);
 check('v2.6 quality tiers cap real lights + HD tiers', QUALITY.low.lights<=2 && QUALITY.medium.lights<=3 && QUALITY.ultra.hd===3 && QUALITY.low.hd===0);
 check('HD + FPS target + resolution settings in UI', html.includes('set-hd') && html.includes('set-fpstarget') && html.includes('set-resolution'));
 check('global error banner present', html.includes('error-banner') && main.includes('showErrorBanner'));
+check('v2.7 perks defined + CCTV maps', PERKS.length === 3 && PERKS.map(p=>p.id).join() === 'quiet,battery,revive' && CCTV_MAPS.join() === 'hospital,lab,prison');
+check('v2.7 UI: perk grid, CCTV overlay, hallucination + heartbeat toggles',
+  html.includes('perk-grid') && html.includes('cctv-overlay') && html.includes('set-hallucinations') && html.includes('set-heartbeat') && html.includes('hud-uv'));
+const gameSrc = readFileSync(new URL('../public/js/game.js', import.meta.url), 'utf8');
+const worldSrc = readFileSync(new URL('../public/js/world.js', import.meta.url), 'utf8');
+const audioSrc = readFileSync(new URL('../public/js/audio.js', import.meta.url), 'utf8');
+check('v2.7 systems in code: UV toggle, CCTV, occlusion bus, UV codes',
+  gameSrc.includes('toggleUV') && gameSrc.includes('openCCTV') && audioSrc.includes('setOcclusion') && worldSrc.includes('uvCodes') && worldSrc.includes('CCTV_MAPS'));
+check('v2.7 no extra real lights for UV/CCTV (light cap intact)', QUALITY.low.lights <= 2 && QUALITY.medium.lights <= 3 && QUALITY.high.lights <= 5 && QUALITY.ultra.lights <= 6);
 
 console.log('== HTTP ==');
 const health = await (await fetch(BASE + '/health')).json();
@@ -51,14 +60,17 @@ const b = io(BASE, { transports: ['websocket'] });
 await Promise.all([wait(a, 'connect'), wait(b, 'connect')]);
 check('both clients connected', a.connected && b.connected);
 
-a.emit('createRoom', { name: 'Alice', outfit: 'default', isPublic: false });
+a.emit('createRoom', { name: 'Alice', outfit: 'default', isPublic: false, perks: ['quiet', 'bogus-perk'] });
 const joinedA = await wait(a, 'joined');
 check('host created room with code', /^[A-Z0-9]{5}$/.test(joinedA.code));
 check('host received reconnect token', !!joinedA.token);
+check('perk sync: valid perk kept, bogus perk stripped by server',
+  JSON.stringify(joinedA.room.players[0].perks) === JSON.stringify(['quiet']));
 
-b.emit('joinRoom', { code: joinedA.code, name: 'Bob', outfit: 'medic' });
+b.emit('joinRoom', { code: joinedA.code, name: 'Bob', outfit: 'medic', perks: ['battery'] });
 const joinedB = await wait(b, 'joined');
 check('second player joined by code', joinedB.room.players.length === 2);
+check('perk sync: teammate perks visible in lobby', joinedB.room.players.some(p => p.name === 'Bob' && p.perks.includes('battery')));
 
 b.emit('joinRoom', { code: 'ZZZZZ', name: 'Eve', outfit: 'default' }); // wrong code on same socket? server errors
 const err = await wait(b, 'errorMsg').catch(() => null);
@@ -201,6 +213,26 @@ check('team mission progress + contributor', tm.find(m=>m.id==='batteries')?.pro
 // history api
 const hist = await (await fetch(BASE + '/api/history')).json();
 check('match history api labelled + entries', typeof hist.scope==='string' && Array.isArray(hist.history) && hist.history.length>=1);
+// v2.7: setPerks, UV state sync, CCTV ping, UV-slow action relay
+const roomStateP = wait(a, 'roomState');
+b2.emit('setPerks', ['revive', 'quiet', 'battery']); // max 2 kept
+const rs = await roomStateP;
+check('setPerks synced to lobby (capped at 2)', rs.players.find(p => p.id === bobId)?.perks.length === 2);
+const uvStateP = wait(a, 'playerState');
+b2.emit('playerState', { x: 1, y: 0, z: 2, yaw: 0, health: 80, flashlight: true, uv: true, perks: ['quiet'] });
+const uvState = await uvStateP;
+check('UV state + perks sync in playerState', uvState.uv === true && uvState.perks.includes('quiet'));
+const cctvPingP = wait(a, 'action');
+b2.emit('action', { type: 'ping', kind: 'danger', x: 12.5, z: -7.5 }); // CCTV monster ping
+const cctvPing = await cctvPingP;
+check('CCTV monster ping relayed with coords', cctvPing.type === 'ping' && cctvPing.kind === 'danger' && cctvPing.x === 12.5);
+const uvSlowP = wait(a, 'action');
+b2.emit('action', { type: 'uvSlow', which: 1 });
+const uvSlow = await uvSlowP;
+check('UV-slow action relayed to host for validation', uvSlow.type === 'uvSlow' && uvSlow.which === 1 && uvSlow.from === bobId);
+const reviveP = wait(a, 'action');
+b2.emit('action', { type: 'revive', targetId: joinedA.playerId, sanityBonus: 999 });
+check('revive sanity bonus clamped by server', (await reviveP).sanityBonus === 40);
 d.disconnect(); e.disconnect(); f.disconnect();
 a.disconnect(); b2.disconnect(); c.disconnect();
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -1,7 +1,7 @@
 // Synthesized Web Audio: ambience, footsteps, doors, monster, heartbeat, weather.
 // No audio files — everything is generated. Positional-ish via gain + stereo pan.
 export class AudioEngine {
-  constructor() { this.ctx = null; this.volume = 0.8; this.rainNode = null; this.tensionNode = null; this.heartTimer = 0; }
+  constructor() { this.ctx = null; this.volume = 0.8; this.rainNode = null; this.tensionNode = null; this.heartTimer = 0; this.occlusion = 0; }
   init() {
     if (this.ctx) { if (this.ctx.state === 'suspended') this.ctx.resume(); return; }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -10,9 +10,25 @@ export class AudioEngine {
     this.master = this.ctx.createGain();
     this.master.gain.value = this.volume;
     this.master.connect(this.ctx.destination);
+    // v2.7 monster bus: one low-pass filter occludes ALL monster sounds
+    // (growl/breath/footsteps) when walls/closed doors block line-of-sight.
+    this.monsterFilter = this.ctx.createBiquadFilter();
+    this.monsterFilter.type = 'lowpass'; this.monsterFilter.frequency.value = 16000; this.monsterFilter.Q.value = 0.6;
+    this.monsterGain = this.ctx.createGain(); this.monsterGain.gain.value = 1;
+    this.monsterFilter.connect(this.monsterGain); this.monsterGain.connect(this.master);
     this.noiseBuf = this.makeNoise();
   }
   setVolume(v) { this.volume = v; if (this.master) this.master.gain.value = v; }
+  setOcclusion(v) { // 0 clear LOS, 1 behind wall/closed door; smooth ramp
+    v = Math.max(0, Math.min(1, v));
+    if (Math.abs(v - this.occlusion) < 0.02) return;
+    this.occlusion = v;
+    if (!this.ctx || !this.monsterFilter) return;
+    const freq = 16000 * Math.pow(420 / 16000, v); // 16kHz clear -> 420Hz muffled
+    this.monsterFilter.frequency.setTargetAtTime(freq, this.ctx.currentTime, 0.12);
+    this.monsterGain.gain.setTargetAtTime(1 - v * 0.35, this.ctx.currentTime, 0.12);
+  }
+  busOut(bus) { return bus === 'monster' && this.monsterFilter ? this.monsterFilter : this.master; }
   makeNoise() {
     const len = this.ctx.sampleRate * 2;
     const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
@@ -20,7 +36,7 @@ export class AudioEngine {
     for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
     return buf;
   }
-  noise({ dur = 0.3, freq = 800, q = 1, gain = 0.2, pan = 0, type = 'bandpass', sweepTo = null }) {
+  noise({ dur = 0.3, freq = 800, q = 1, gain = 0.2, pan = 0, type = 'bandpass', sweepTo = null, bus = null }) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     const src = this.ctx.createBufferSource(); src.buffer = this.noiseBuf; src.loop = true;
@@ -30,10 +46,10 @@ export class AudioEngine {
     g.gain.setValueAtTime(gain, t); g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     const p = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
     src.connect(f); f.connect(g);
-    if (p) { p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p); p.connect(this.master); } else g.connect(this.master);
+    if (p) { p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p); p.connect(this.busOut(bus)); } else g.connect(this.busOut(bus));
     src.start(t); src.stop(t + dur + 0.05);
   }
-  tone({ freq = 440, dur = 0.2, gain = 0.15, type = 'sine', pan = 0, sweepTo = null, delay = 0 }) {
+  tone({ freq = 440, dur = 0.2, gain = 0.15, type = 'sine', pan = 0, sweepTo = null, delay = 0, bus = null }) {
     if (!this.ctx) return;
     const t = this.ctx.currentTime + delay;
     const o = this.ctx.createOscillator(); o.type = type; o.frequency.value = freq;
@@ -43,7 +59,7 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     const p = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
     o.connect(g);
-    if (p) { p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p); p.connect(this.master); } else g.connect(this.master);
+    if (p) { p.pan.value = Math.max(-1, Math.min(1, pan)); g.connect(p); p.connect(this.busOut(bus)); } else g.connect(this.busOut(bus));
     o.start(t); o.stop(t + dur + 0.05);
   }
   footstep(running, crouch) {
@@ -57,14 +73,31 @@ export class AudioEngine {
   growl(dist = 10, pan = 0) {
     const g = Math.max(0, 0.3 - dist * 0.012);
     if (g <= 0.01) return;
-    this.tone({ freq: 65 + Math.random() * 20, dur: 1.4, gain: g, type: 'sawtooth', sweepTo: 45, pan });
-    this.noise({ dur: 1.4, freq: 300, q: 2, gain: g * 0.7, pan, type: 'lowpass' });
+    this.tone({ freq: 65 + Math.random() * 20, dur: 1.4, gain: g, type: 'sawtooth', sweepTo: 45, pan, bus: 'monster' });
+    this.noise({ dur: 1.4, freq: 300, q: 2, gain: g * 0.7, pan, type: 'lowpass', bus: 'monster' });
   }
   breath(dist = 10, pan = 0) {
     const g = Math.max(0, 0.16 - dist * 0.008);
     if (g <= 0.01) return;
-    this.noise({ dur: 0.9, freq: 900, sweepTo: 500, q: 1.5, gain: g, pan });
+    this.noise({ dur: 0.9, freq: 900, sweepTo: 500, q: 1.5, gain: g, pan, bus: 'monster' });
   }
+  monsterFootstep(dist = 10, pan = 0) {
+    const g = Math.max(0, 0.22 - dist * 0.009);
+    if (g <= 0.01) return;
+    this.noise({ dur: 0.16, freq: 180, q: 0.8, gain: g, pan, type: 'lowpass', bus: 'monster' });
+    this.tone({ freq: 48, dur: 0.14, gain: g * 0.8, pan, sweepTo: 34, bus: 'monster' });
+  }
+  fakeFootstep(pan = 0, intensity = 0.5) { // hallucination: not real, not occluded
+    this.noise({ dur: 0.1, freq: 420 + Math.random() * 160, q: 0.9, gain: 0.05 + intensity * 0.09, pan, type: 'lowpass' });
+  }
+  hallucinationStatic(intensity = 0.5) {
+    this.noise({ dur: 0.35, freq: 2400, q: 0.6, gain: 0.03 + intensity * 0.06, type: 'bandpass', sweepTo: 700 });
+  }
+  uvSizzle() {
+    this.noise({ dur: 0.7, freq: 5200, q: 1.2, gain: 0.14, type: 'highpass', sweepTo: 2400 });
+    this.tone({ freq: 880, dur: 0.5, gain: 0.05, type: 'sawtooth', sweepTo: 220 });
+  }
+  cctvClick() { this.noise({ dur: 0.06, freq: 1500, q: 3, gain: 0.1 }); this.noise({ dur: 0.25, freq: 1800, q: 0.7, gain: 0.035, type: 'bandpass' }); }
   whisper(pan = 0) { // Phantom fake sound
     this.noise({ dur: 1.1, freq: 1800, sweepTo: 900, q: 8, gain: 0.07, pan });
     this.tone({ freq: 620, dur: 0.9, gain: 0.02, sweepTo: 480, pan });

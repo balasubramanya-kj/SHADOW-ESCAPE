@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.0 — UI, menus, lobby, progression screens, puzzle modals.
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, seasonalEvent, modeById, personalityOf, mapById, monsterById } from './data.js';
+// SHADOW ESCAPE V2.7 — UI, menus, lobby, progression screens, puzzle modals.
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, PERKS, perkById, perkSlotsForLevel, seasonalEvent, modeById, personalityOf, mapById, monsterById } from './data.js';
 import { loadProfile, saveProfile, loadSettings, saveSettings, levelProgress, applyMatchResult, isOutfitUnlocked, missionProgress, applyMatchToMissions } from './progression.js';
 import { Net, VoiceChat } from './network.js';
 import { Game } from './game.js';
@@ -118,6 +118,27 @@ function renderCharacters() {
     net?.emit('setLook', look);
     renderCharacters(); toast(item.name + ' equipped.');
   });
+  const slots = perkSlotsForLevel(prog.level);
+  profile.perks = (profile.perks || []).filter(id => perkById(id)).slice(0, slots);
+  $('perk-hint').textContent = `Equip ${slots} perk${slots > 1 ? 's' : ''} (2nd slot unlocks at level 8). Perks are XP-unlocked only — no pay-to-win.`;
+  $('perk-grid').innerHTML = PERKS.map(pk => {
+    const unlocked = prog.level >= pk.unlockLevel, equipped = profile.perks.includes(pk.id);
+    return `<button class="card ${equipped ? 'selected' : ''} ${unlocked ? '' : 'locked'}" data-perk="${pk.id}">
+      <div class="icon">${pk.icon}</div><div class="cname">${pk.name}</div><div class="cdesc">${pk.desc}</div>
+      <div class="cmeta">${unlocked ? (equipped ? '✔ Equipped — tap to remove' : 'Tap to equip') : '🔒 Unlocks at level ' + pk.unlockLevel}</div></button>`;
+  }).join('');
+  document.querySelectorAll('[data-perk]').forEach(el => el.onclick = () => {
+    const pk = perkById(el.dataset.perk);
+    if (prog.level < pk.unlockLevel) { toast(`🔒 ${pk.name} unlocks at level ${pk.unlockLevel}.`); return; }
+    if (profile.perks.includes(pk.id)) profile.perks = profile.perks.filter(id => id !== pk.id);
+    else {
+      if (profile.perks.length >= slots) profile.perks.shift(); // replace oldest when full
+      profile.perks.push(pk.id);
+    }
+    saveProfile(profile);
+    net?.emit('setPerks', profile.perks);
+    renderCharacters(); toast(pk.icon + ' ' + pk.name + (profile.perks.includes(pk.id) ? ' equipped.' : ' removed.'));
+  });
   document.querySelectorAll('[data-outfit]').forEach(el => el.onclick = () => {
     const outfit = OUTFITS.find(o => o.id === el.dataset.outfit);
     if (!isOutfitUnlocked(profile, outfit)) { toast(`🔒 ${outfit.name} unlocks at level ${outfit.unlockLevel}. Keep escaping!`); return; }
@@ -131,7 +152,7 @@ function renderInventory() {
   const stats = [
     [prog.level, 'Level'], [profile.xp, 'Total XP'], [profile.matches, 'Matches'],
     [profile.escapes, 'Escapes'], [profile.keys, 'Keys found'], [profile.revives, 'Revives'],
-    [Object.keys(profile.escapedMaps || {}).length + '/6', 'Maps escaped'],
+    [Object.keys(profile.escapedMaps || {}).length + '/12', 'Maps escaped'],
     [profile.achievements.length + '/' + ACHIEVEMENTS.length, 'Achievements'],
   ];
   $('profile-stats').innerHTML = stats.map(([v, k]) => `<div class="stat"><div class="v">${v}</div><div class="k">${k}</div></div>`).join('');
@@ -337,7 +358,7 @@ function renderLobby() {
   $('lobby-players').innerHTML = room.players.map(p => `
     <div class="player-row">
       <span>${p.role === 'monster' ? '👹' : '🧍'}</span>
-      <span class="pname">${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${room.hostId === p.id ? ' 👑' : ''}</span>
+      <span class="pname">${escapeHtml(p.name)}${p.id === myId ? ' (you)' : ''}${room.hostId === p.id ? ' 👑' : ''}${(p.perks || []).map(id => ' ' + (perkById(id)?.icon || '')).join('')}</span>
       <span class="ptag">${p.connected ? '' : '📴 reconnecting…'}</span>
       <span class="${p.ready || room.hostId === p.id ? 'ready-yes' : 'ready-no'}">${room.hostId === p.id ? 'HOST' : p.ready ? '✔ READY' : '…'}</span>
       ${p.id !== myId ? `<button class="icon-btn" data-friend="${escapeHtml(p.name)}" title="Add friend">⭐</button><button class="icon-btn ${profile.blocked.includes(p.name) ? 'active' : ''}" data-block="${escapeHtml(p.name)}" title="Block/mute player">🚫</button>
@@ -377,7 +398,7 @@ function onChat(m) {
   box.innerHTML += `<div><b>${escapeHtml(m.name)}:</b> ${escapeHtml(m.text)}</div>`;
   box.scrollTop = box.scrollHeight;
 }
-const joinPayload = extra => ({ name: playerName(), outfit: profile.outfit, look: profile.look, ...extra });
+const joinPayload = extra => ({ name: playerName(), outfit: profile.outfit, look: profile.look, perks: profile.perks || [], ...extra });
 async function joinFlow(action) {
   $('multi-status').textContent = 'Connecting…';
   try {
@@ -440,7 +461,7 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
         container: $('game-container'),
         map: mapById(mapId), monsterDef: monsterById(monsterId), seed, difficultyId, modeId, look: profile.look,
         unlockedEmotes: EMOTES.filter(e => levelProgress(profile).level >= e.unlockLevel).map(e => e.id),
-        settings: { ...settings, quality: settings.quality === 'auto' ? autoQuality() : settings.quality }, outfit: profile.outfit,
+        settings: { ...settings, quality: settings.quality === 'auto' ? autoQuality() : settings.quality }, outfit: profile.outfit, perks: profile.perks || [],
         isHost: multiplayer ? room?.hostId === myId : true,
         myId: multiplayer ? myId : 'solo',
         players, net: multiplayer ? net : null,
@@ -511,6 +532,7 @@ function updateHUD(h) {
   $('bar-battery').style.width = h.battery + '%';
   $('row-battery').style.opacity = h.isMonster ? 0.25 : 1;
   $('hud-medkits').textContent = h.medkits ? '🧰×' + h.medkits : '';
+  $('hud-uv').classList.toggle('hidden', !h.uv);
   $('bar-sanity').style.width = (h.sanity ?? 100) + '%';
   $('bar-noise').style.width = Math.round((h.noise || 0) * 100) + '%';
   $('hud-injury').textContent = h.injury > 5 ? '🩹' + h.injury + '%' : '';
@@ -558,6 +580,7 @@ function onMatchEnd(result) {
   const unlocks = [];
   if (applied.newLevel) unlocks.push('⭐ Level up! You are now level ' + applied.newLevel);
   for (const o of applied.newOutfits) unlocks.push('👕 New outfit unlocked: ' + o.name);
+  for (const pk of applied.newPerks || []) unlocks.push('⭐ New perk unlocked: ' + pk.icon + ' ' + pk.name + ' (equip in Characters)');
   for (const a of applied.newAchievements) unlocks.push('🏅 Achievement: ' + a.name);
   $('end-unlocks').textContent = unlocks.join('  ·  ');
   $('btn-end-lobby').classList.toggle('hidden', !lastMatch.multiplayer);
@@ -711,7 +734,7 @@ function init() {
     }
     startGame({
       seed: Math.floor(Math.random() * 1e9), mapId: selectedMap, monsterId: selectedMonster,
-      players: [{ id: 'solo', name: playerName(), outfit: profile.outfit, role: 'survivor' }],
+      players: [{ id: 'solo', name: playerName(), outfit: profile.outfit, role: 'survivor', perks: profile.perks || [] }],
       difficultyId: selectedDifficulty, modeId: selectedMode, multiplayer: false,
     });
   };
@@ -798,6 +821,15 @@ function init() {
   $('set-hd').onchange = e => { settings.hd = e.target.checked; saveSettings(settings); toast('HD effects ' + (settings.hd ? 'ON' : 'OFF') + ' (applies next match, auto-scales with FPS)'); };
   $('set-fpstarget').onchange = e => { settings.fpsTarget = Number(e.target.value); saveSettings(settings); toast('FPS target: ' + settings.fpsTarget); };
   $('set-resolution').oninput = e => { settings.resolution = Number(e.target.value); $('res-label').textContent = settings.resolution + '%'; saveSettings(settings); };
+  $('set-hallucinations').checked = settings.hallucinations !== false;
+  $('set-heartbeat').checked = settings.heartbeatPulse !== false;
+  $('set-hallucinations').onchange = e => { settings.hallucinations = e.target.checked; saveSettings(settings); toast('Sanity hallucinations ' + (settings.hallucinations ? 'ON' : 'OFF')); };
+  $('set-heartbeat').onchange = e => { settings.heartbeatPulse = e.target.checked; saveSettings(settings); toast('Visual heartbeat ' + (settings.heartbeatPulse ? 'ON' : 'OFF')); };
+  // CCTV overlay buttons (touch + mouse)
+  $('btn-cctv-prev').onclick = () => game?.cctvNext(-1);
+  $('btn-cctv-next').onclick = () => game?.cctvNext(1);
+  $('btn-cctv-ping').onclick = () => game?.cctvPingMonster();
+  $('btn-cctv-exit').onclick = () => game?.closeCCTV();
 
   // PWA install
   window.addEventListener('beforeinstallprompt', e => {

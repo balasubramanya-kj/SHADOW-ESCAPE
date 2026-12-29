@@ -2,7 +2,7 @@
 // code-generated (no licensed models). GLB hook: drop licensed files into
 // public/models/ (monster.glb / player.glb) and they replace procedural figures.
 import * as THREE from 'three';
-import { mulberry32 } from './data.js';
+import { mulberry32, CCTV_MAPS } from './data.js';
 
 function canvasTexture(base, speck, tiles = 6, grout = 'rgba(0,0,0,0.35)', size = 256) {
   const S = size, c = document.createElement('canvas'); c.width = c.height = S;
@@ -596,6 +596,81 @@ export function buildWorld(scene, map, seed, quality) {
     cabinets.push(cab); interactables.push(cab);
   }
 
+
+  // ===== v2.7: UV hidden codes + bonus loot locker (every map) =====
+  // Codes are seeded by the match rng, so co-op clients see identical codes.
+  // Decals are invisible until a UV beam hits them (opacity driven in update).
+  const lockerCode = String(1000 + Math.floor(rng() * 9000));
+  const uvCodeTexture = (text, label) => {
+    const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, 256, 128);
+    g.textAlign = 'center'; g.shadowColor = '#b26bff'; g.shadowBlur = 18;
+    g.fillStyle = '#d9b3ff'; g.font = '900 62px monospace';
+    g.fillText(text, 128, 66);
+    g.font = '700 24px monospace'; g.fillStyle = '#b98aff';
+    g.fillText(label, 128, 106);
+    const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; return tex;
+  };
+  const uvDefs = [
+    { kind: 'locker', code: lockerCode, label: '· LOCKER ·', x: -W / 4, z: -D / 2 + 0.58, ry: 0 },
+    { kind: code ? 'keypad' : 'lore', code: code || String(1000 + Math.floor(rng() * 9000)), label: code ? '· KEYPAD ·' : '· IT WATCHES ·', x: W / 4, z: D / 2 - 0.58, ry: Math.PI },
+    { kind: 'lore', code: String(1000 + Math.floor(rng() * 9000)), label: '· NO ESCAPE ·', x: -W / 2 + 0.58, z: D / 6, ry: Math.PI / 2 },
+    { kind: 'lore', code: String(1000 + Math.floor(rng() * 9000)), label: '· STAY QUIET ·', x: W / 2 - 0.58, z: -D / 6, ry: -Math.PI / 2 },
+  ];
+  const uvCodes = uvDefs.map((d, i) => {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(2.7, 1.35),
+      new THREE.MeshBasicMaterial({ map: uvCodeTexture(d.code, d.label), transparent: true, opacity: 0, depthWrite: false }));
+    mesh.position.set(d.x, 1.95, d.z); mesh.rotation.y = d.ry; group.add(mesh);
+    return { id: 'uv' + i, ...d, mesh, targetOpacity: 0, seen: false };
+  });
+  // Bonus loot locker (west wall): opens only after its UV code is read.
+  const uvLockerPos = { x: -W / 2 + 1.15, z: -D / 2 + 6 };
+  addBox(uvLockerPos.x, uvLockerPos.z, 0.9, 1.5, 2.2, 0x3a2c50, { metal: 0.45, rough: 0.45 });
+  const uvLockerDoor = addBox(uvLockerPos.x + 0.48, uvLockerPos.z, 0.08, 1.3, 1.95, 0x241838,
+    { y: 1.1, noCollide: true, emissive: 0x7a3ae2, emissiveIntensity: 0.35, metal: 0.4 });
+  const uvLockerGlow = glowSprite(0x9a5aff, 1.7, 0.4);
+  uvLockerGlow.position.set(uvLockerPos.x + 0.8, 1.5, uvLockerPos.z); group.add(uvLockerGlow);
+  const uvLocker = { id: 'uvlocker', type: 'uvlocker', x: uvLockerPos.x + 0.6, z: uvLockerPos.z, radius: 2.8,
+    label: 'UV Loot Locker (needs UV code)', opened: false, door: uvLockerDoor, glow: uvLockerGlow };
+  interactables.push(uvLocker);
+
+  // ===== v2.7: CCTV security room (Hospital / Lab / Prison only) =====
+  let cctv = null;
+  const cctvScreens = [];
+  if (CCTV_MAPS.includes(map.id)) {
+    const sec = { x: -W / 2 + 11, z: D / 2 - 1.7 };
+    addBox(sec.x, sec.z, 3.8, 1.0, 0.95, 0x2c3540, { metal: 0.4, rough: 0.5 }); // desk
+    addBox(sec.x, sec.z - 1.5, 0.7, 0.7, 0.55, 0x22262e, {}); // chair block
+    for (let i = -1; i <= 1; i++) {
+      const scr = new THREE.Mesh(boxGeo(1.15, 0.75, 0.07),
+        new THREE.MeshStandardMaterial({ color: 0x06140e, emissive: 0x2eff8a, emissiveIntensity: 0.55, roughness: 0.35 }));
+      scr.position.set(sec.x + i * 1.3, 1.55, sec.z + 0.32); scr.rotation.y = Math.PI; group.add(scr);
+      cctvScreens.push(scr.material);
+      const stand = addBox(sec.x + i * 1.3, sec.z + 0.32, 0.12, 0.12, 0.55, 0x1c2129, { y: 1.05, noCollide: true });
+    }
+    const signM = new THREE.Mesh(boxGeo(2.6, 0.45, 0.08),
+      new THREE.MeshStandardMaterial({ color: 0x0a141c, emissive: 0x2eff8a, emissiveIntensity: 0.8 }));
+    signM.position.set(sec.x, 3.15, D / 2 - 0.62); signM.rotation.y = Math.PI; group.add(signM);
+    const cams = [
+      { name: 'CAM 1 · NW WING', x: -W / 2 + 2.5, y: 3.5, z: -D / 2 + 2.5, tx: -W / 6, tz: -D / 6 },
+      { name: 'CAM 2 · ESCAPE DOOR', x: W / 2 - 6, y: 3.5, z: escapePos.z - 5, tx: escapePos.x, tz: escapePos.z },
+      { name: 'CAM 3 · TERMINAL', x: puzzlePos.x - 6, y: 3.5, z: puzzlePos.z - 6, tx: puzzlePos.x, tz: puzzlePos.z },
+      { name: 'CAM 4 · ENTRANCE', x: spawn.x + 6, y: 3.5, z: spawn.z - 6, tx: spawn.x, tz: spawn.z },
+      { name: 'CAM 5 · CENTER HALL', x: 0, y: 3.7, z: -D / 4, tx: 0, tz: D / 6 },
+      { name: 'CAM 6 · SECURITY', x: sec.x + 4.5, y: 3.5, z: sec.z - 5, tx: sec.x, tz: sec.z },
+    ];
+    for (const cam of cams) {
+      const body = addBox(cam.x, cam.z, 0.34, 0.5, 0.3, 0x1c2129, { y: cam.y, noCollide: true, metal: 0.5 });
+      body.lookAt(cam.tx, 1.2, cam.tz);
+      const eye = glowSprite(0xff3b30, 0.55, 0.85);
+      eye.position.set(cam.x, cam.y - 0.05, cam.z); group.add(eye);
+      cam.eye = eye;
+    }
+    cctv = { x: sec.x, z: sec.z - 1.2, cameras: cams };
+    interactables.push({ id: 'cctv', type: 'cctv', x: sec.x, z: sec.z - 1.2, radius: 3.1, label: 'Use CCTV Security Monitors' });
+  }
+
   const world = {
     group, colliders, wallColliders, doors, interactables, hideSpots, vents, itemMeshes,
     waterMeshes, fogPlanes, movers, cabinets, weather: map.weather === 'rain' ? 'rain' : map.weather === 'snow' ? 'snow' : 'clear', power: true,
@@ -614,6 +689,14 @@ export function buildWorld(scene, map, seed, quality) {
       for (const fl of flickerLights) fl.bulb.material.color.setHex(on ? map.light : 0xff3b30);
     },
     spawn, escapePos, puzzlePos, code, sequence, wireOrder, bounds: { W, D }, map,
+    uvCodes, lockerCode, uvLocker, cctv, uvState: { on: false, x: 0, z: 0, yaw: 0 }, _uvTimer: 0,
+    setUvLockerOpened(v) {
+      uvLocker.opened = !!v;
+      uvLocker.label = v ? 'UV Loot Locker (empty)' : 'UV Loot Locker (needs UV code)';
+      uvLockerDoor.material.emissive.set(v ? 0x1d7a44 : 0x7a3ae2);
+      uvLockerDoor.position.z = uvLockerPos.z + (v ? 0.95 : 0); // door slid open
+      uvLockerGlow.material.color.set(v ? 0x2eff8a : 0x9a5aff);
+    },
     escapeUnlocked: false,
     setEscapeUnlocked(v) {
       this.escapeUnlocked = v;
@@ -729,6 +812,31 @@ export function buildWorld(scene, map, seed, quality) {
         }
       }
       screen.material.emissiveIntensity = 0.6 + Math.sin(t * 3) * 0.3;
+      // v2.7 UV decals: reveal only inside the UV beam (LOS check at 6Hz,
+      // opacity lerp every frame — 4 decals, no allocation).
+      this._uvTimer -= dt;
+      if (this._uvTimer <= 0) {
+        this._uvTimer = 0.16;
+        const uv = this.uvState, fx = -Math.sin(uv.yaw), fz = -Math.cos(uv.yaw);
+        for (const d of uvCodes) {
+          let target = 0;
+          if (uv.on) {
+            const dx = d.x - uv.x, dz = d.z - uv.z, dist = Math.hypot(dx, dz);
+            if (dist < 17 && dist > 0.1 && (fx * dx + fz * dz) / dist > 0.72 && !world.losBlocked(uv.x, uv.z, d.x, d.z))
+              target = Math.max(0.25, 1 - dist / 20);
+          }
+          d.targetOpacity = target;
+        }
+      }
+      for (const d of uvCodes) {
+        const m = d.mesh.material;
+        if (Math.abs(m.opacity - d.targetOpacity) > 0.01)
+          m.opacity += (d.targetOpacity - m.opacity) * Math.min(1, dt * 7);
+        d.mesh.visible = m.opacity > 0.02;
+      }
+      uvLockerGlow.material.opacity = uvLocker.opened ? 0.18 : 0.32 + Math.sin(t * 2.6) * 0.14;
+      for (let i = 0; i < cctvScreens.length; i++)
+        cctvScreens[i].emissiveIntensity = world.power ? 0.5 + Math.sin(t * 9 + i * 2.1) * 0.14 : 0.06;
       for (const mv of movers) {
         if (mv.kind === 'swing') mv.obj.rotation.z = Math.sin(t * 1.3 + mv.phase) * 0.22;
         else mv.obj.rotation.y += dt * (world.power ? 2.4 : 0.25);

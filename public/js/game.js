@@ -1,7 +1,7 @@
 // SHADOW ESCAPE core gameplay: FPS controller, objectives, interactions,
 // host-authoritative monster/objectives, remote avatars, touch controls.
 import * as THREE from 'three';
-import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById, survivorById, torchById, EMOTES, seasonalEvent } from './data.js';
+import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById, survivorById, torchById, EMOTES, seasonalEvent, perkById } from './data.js';
 import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB, glowSprite } from './world.js';
 import { MonsterAI } from './monster.js';
 import { audio } from './audio.js';
@@ -23,7 +23,7 @@ export class Game {
     this.mode = modeById(this.modeId);
     this.objectives = {
       keysCollected: 0, keysNeeded: this.map.keys, puzzleSolved: false,
-      mode: this.modeId, round: 1, score: 0, signalPhase: 0, defendTimer: 0, weather: null, power: true, openedCabinets: [],
+      mode: this.modeId, round: 1, score: 0, signalPhase: 0, defendTimer: 0, weather: null, power: true, openedCabinets: [], uvLockerOpened: false,
       npc: null, infected: [], votes: {}, traitorOut: false, sabotages: 0, hour: 0,
       escapeUnlocked: false, takenItems: [], doors: {}, barricades: {}, pushed: {}, timer: this.map.time,
       ended: false, endReason: '',
@@ -41,6 +41,11 @@ export class Game {
     this.hdEnabled = this.settings.hd !== false;
     this.hdTier = this.hdEnabled ? (this.quality.hd ?? 1) : 0;
     this._dir = new THREE.Vector3();
+    // v2.7 state: perks / UV / CCTV / hallucinations / occlusion (all throttled)
+    this.perks = Array.isArray(this.perks) ? this.perks.filter(id => perkById(id)) : [];
+    this.cctvActive = false; this.cctvIdx = 0; this.cctvTimer = 0; this.cctvCam = null;
+    this.uvTimer = 0; this.uvFx = []; this._uvVisual = null; this.uvKnown = { locker: false, keypad: false };
+    this.halluTimer = 4; this.occlTimer = 0; this.monStepTimer = 0; this.heartPhase = 0; this._heartShown = -1;
     this._errCount = 0; this._errWindowAt = 0; this._interactTimer = 0; this._lastHostAt = 0;
     this.abort = new AbortController();
   }
@@ -66,6 +71,15 @@ export class Game {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(74, container.clientWidth / container.clientHeight, 0.1, 220);
     this.world = buildWorld(this.scene, map, this.seed, this.quality);
+    this.elHeart = document.getElementById('heartbeat-pulse');
+    this.elHallu = document.getElementById('hallucination');
+    this.elStatic = document.getElementById('hud-static');
+    this.elCctv = document.getElementById('cctv-overlay');
+    this.elCctvLabel = document.getElementById('cctv-label');
+    this.elCctvStatic = document.getElementById('cctv-static');
+    this.elCctvCanvas = document.getElementById('cctv-canvas');
+    this.cctvCam = new THREE.PerspectiveCamera(68, container.clientWidth / container.clientHeight, 0.1, 160);
+    if (this.elCctv) this.elCctv.classList.add('hidden');
 
     // Local player
     const spawnOffset = this.players.findIndex(p => p.id === this.myId) * 1.6;
@@ -80,7 +94,7 @@ export class Game {
       sanity: 100, noise: 0, noisePulse: 0, injury: 0, hideSpotId: null, spectator: this.isSpectator,
       inv: { battery: 1, bandage: 0, medkit: 0, bottle: 0, plank: 0 },
       torchMalfunction: 0, torchMalTimer: 18 + Math.random() * 30, whisperTimer: 8,
-      infected: false, infectTimer: 0, voteTarget: null, spectator: false,
+      infected: false, infectTimer: 0, voteTarget: null, spectator: false, uv: false,
     };
     if (this.isMonster || this.isSpectator) this.player.flashlight = false;
     this.survivorDef = survivorById(this.look?.survivor);
@@ -229,6 +243,9 @@ export class Game {
     const p = this.player;
     const x = kind === 'objective' ? this.world.puzzlePos.x : p.x - Math.sin(p.yaw) * 8;
     const z = kind === 'objective' ? this.world.puzzlePos.z : p.z - Math.cos(p.yaw) * 8;
+    this.sendPingAt(kind, x, z);
+  }
+  sendPingAt(kind, x, z) { // also used by CCTV monster ping (synced marker)
     this.stats.pings++;
     this.addPing({ kind, x, z, fromName: 'You' });
     this.net?.emit('action', { type: 'ping', kind, x: +x.toFixed(1), z: +z.toFixed(1) });
@@ -367,15 +384,23 @@ export class Game {
       this.suppressPause = false;
     }, sig);
     document.addEventListener('mousemove', e => {
-      if (document.pointerLockElement !== this.canvas || !this.inputEnabled) return;
+      if (document.pointerLockElement !== this.canvas || !this.inputEnabled || this.cctvActive) return;
       const s = 0.0021 * this.settings.sensitivity;
       this.player.yaw -= e.movementX * s;
       this.player.pitch = clamp(this.player.pitch - e.movementY * s * (this.settings.invertY ? -1 : 1), -1.35, 1.35);
     }, sig);
     document.addEventListener('keydown', e => {
       this.keys[e.code] = true;
+      if (this.cctvActive) { // CCTV controls; movement stays locked (vulnerable)
+        if (e.code === 'KeyE' || e.code === 'ArrowRight' || e.code === 'KeyD') this.cctvNext(1);
+        else if (e.code === 'KeyQ' || e.code === 'ArrowLeft' || e.code === 'KeyA') this.cctvNext(-1);
+        else if (e.code === 'KeyP') this.cctvPingMonster();
+        else if (e.code === 'KeyX' || e.code === 'Escape') this.closeCCTV();
+        return;
+      }
       if (!this.inputEnabled) return;
       if (e.code === 'KeyF') this.toggleFlashlight();
+      if (e.code === 'KeyL') this.toggleUV();
       if (e.code === 'KeyE') this.pressInteract();
       if (e.code === 'KeyH' || e.code === 'KeyQ') this.useMedkit();
       if (e.code === 'KeyB') this.useBandage();
@@ -420,6 +445,7 @@ export class Game {
         <button data-act="crouch" class="tbtn">CROUCH</button>
         <button data-act="run" class="tbtn">RUN</button>
         <button data-act="light" class="tbtn">LIGHT</button>
+        <button data-act="uv" class="tbtn uv-btn">UV</button>
         <button data-act="heal" class="tbtn">HEAL</button>
         <button data-act="bandage" class="tbtn">BANDAGE</button>
         <button data-act="throw" class="tbtn">THROW</button>
@@ -449,7 +475,7 @@ export class Game {
           if (len > 1) { dx /= len; dy /= len; }
           this.touch.joyX = dx; this.touch.joyY = dy;
           knob.style.transform = `translate(${dx * 34}px, ${dy * 34}px)`;
-        } else if (t.identifier === lookId && lookLast && this.inputEnabled) {
+        } else if (t.identifier === lookId && lookLast && this.inputEnabled && !this.cctvActive) {
           const s = 0.0042 * this.settings.sensitivity;
           this.player.yaw -= (t.clientX - lookLast.x) * s;
           this.player.pitch = clamp(this.player.pitch - (t.clientY - lookLast.y) * s * (this.settings.invertY ? -1 : 1), -1.35, 1.35);
@@ -473,6 +499,7 @@ export class Game {
         if (act === 'use') { this.touchUseHeld = true; this.pressInteract(); }
         else if (act === 'jump') this.pressJump();
         else if (act === 'light') this.toggleFlashlight();
+        else if (act === 'uv') { this.toggleUV(); btn.classList.toggle('active', this.player.uv); }
         else if (act === 'heal') this.useMedkit();
         else if (act === 'bandage') this.useBandage();
         else if (act === 'throw') this.throwBottle();
@@ -553,6 +580,70 @@ export class Game {
     this.toast('Dropped ' + kind + ' (slot freed).');
     audio.beep(false);
   }
+  hasPerk(id) { return this.perks.includes(id); }
+  toggleUV() {
+    const p = this.player;
+    if (this.isMonster || p.dead || p.escaped || p.downed) return;
+    if (!p.uv && p.battery <= 0) { this.toast('UV needs battery. Find a spare (R to swap).'); audio.locked(); return; }
+    p.uv = !p.uv;
+    if (p.uv) { p.flashlight = true; p.torchMalfunction = 0; }
+    audio.beep(p.uv);
+    this.toast(p.uv ? '🟣 UV ON — hidden codes glow. Drains battery 2x. Burns The Shadow!' : 'UV off.');
+    this.sendPlayerState();
+  }
+  // ---- CCTV (Hospital/Lab/Prison security room) ----
+  openCCTV() {
+    if (!this.world.cctv || this.cctvActive) return;
+    this.cctvActive = true; this.cctvIdx = 0;
+    this.elCctv?.classList.remove('hidden');
+    audio.cctvClick();
+    this.toast('📹 CCTV — Q/E or ◀ ▶ switch camera · P ping monster · X exit. You are vulnerable!');
+    this.updateCctvLabel();
+  }
+  closeCCTV() {
+    if (!this.cctvActive) return;
+    this.cctvActive = false;
+    this.elCctv?.classList.add('hidden');
+    audio.cctvClick();
+  }
+  cctvNext(dir = 1) {
+    if (!this.cctvActive || !this.world.cctv) return;
+    const n = this.world.cctv.cameras.length;
+    this.cctvIdx = (this.cctvIdx + dir + n) % n;
+    audio.cctvClick(); this.updateCctvLabel();
+  }
+  updateCctvLabel() {
+    const cam = this.world.cctv?.cameras[this.cctvIdx];
+    if (this.elCctvLabel && cam) this.elCctvLabel.textContent = '📹 ' + cam.name + (this.quality.hd === 0 ? ' · SCHEMATIC (Low quality)' : ' · NIGHT VISION');
+  }
+  cctvPingMonster() {
+    if (!this.cctvActive) return;
+    const mp = this.monsterPos();
+    this.sendPingAt('danger', mp.x, mp.z);
+    this.toast('📹 Monster position pinged to your team!');
+  }
+  drawCctvSchematic() { // Low quality fallback: top-down blips, no 3D pass
+    const cv = this.elCctvCanvas; if (!cv) return;
+    const g = cv.getContext('2d'), W = this.world.bounds.W, D = this.world.bounds.D;
+    const sx = cv.width / W, sz = cv.height / D;
+    const X = x => (x + W / 2) * sx, Z = z => (z + D / 2) * sz;
+    g.fillStyle = '#04120a'; g.fillRect(0, 0, cv.width, cv.height);
+    g.strokeStyle = 'rgba(46,255,138,.25)';
+    for (let x = 0; x <= W; x += 8) { g.beginPath(); g.moveTo(X(x - W / 2), 0); g.lineTo(X(x - W / 2), cv.height); g.stroke(); }
+    for (let z = 0; z <= D; z += 8) { g.beginPath(); g.moveTo(0, Z(z - D / 2)); g.lineTo(cv.width, Z(z - D / 2)); g.stroke(); }
+    g.fillStyle = 'rgba(46,255,138,.5)';
+    for (const c of this.world.wallColliders) if (!c.door) g.fillRect(X(c.minX), Z(c.minZ), (c.maxX - c.minX) * sx, (c.maxZ - c.minZ) * sz);
+    const dot = (x, z, col, r, label) => { g.fillStyle = col; g.beginPath(); g.arc(X(x), Z(z), r, 0, 7); g.fill();
+      if (label) { g.font = '11px monospace'; g.fillText(label, X(x) + 7, Z(z) - 5); } };
+    dot(this.world.escapePos.x, this.world.escapePos.z, '#2eff8a', 5, 'EXIT');
+    dot(this.world.puzzlePos.x, this.world.puzzlePos.z, '#ffd34d', 5, 'TERM');
+    this.world.cctv.cameras.forEach((cam, i) => dot(cam.x, cam.z, i === this.cctvIdx ? '#ffffff' : '#3a9e6a', i === this.cctvIdx ? 6 : 4, 'C' + (i + 1)));
+    for (const r of this.remotes.values()) if (r.role !== 'monster' && !r.dead && !r.escaped) dot(r.x, r.z, '#ffd34d', 5, r.name);
+    dot(this.player.x, this.player.z, '#6ac8ff', 6, 'YOU');
+    const mp = this.monsterPos();
+    dot(mp.x, mp.z, '#e23b4e', 8, '👹 MONSTER');
+    if (this.monster2AI) dot(this.monster2AI.pos.x, this.monster2AI.pos.z, '#e23b4e', 7, '👹');
+  }
   toggleFlashlight() {
     if (this.isMonster || this.player.dead || this.player.escaped) return;
     if (this.player.torchMalfunction > 0) { // shake-fix
@@ -562,6 +653,7 @@ export class Game {
     }
     if (!this.player.flashlight && this.player.battery <= 0) { this.toast('Flashlight battery is dead. Find a battery.'); audio.locked(); return; }
     this.player.flashlight = !this.player.flashlight;
+    if (!this.player.flashlight) this.player.uv = false;
     audio.beep(this.player.flashlight);
   }
   pressJump() {
@@ -731,6 +823,29 @@ export class Game {
         audio.pickup();
         break;
       }
+      case 'cctv': {
+        if (this.isMonster) { this.toast('Monsters do not use CCTV.'); break; }
+        this.openCCTV();
+        break;
+      }
+      case 'uvlocker': {
+        if (this.objectives.uvLockerOpened || it.opened) { this.toast('UV locker is empty.'); break; }
+        if (!this.uvKnown.locker) {
+          this.toast('🔒 Locked. Its code is written in UV ink somewhere — shine UV (L / UV button) on the walls!');
+          audio.locked(); break;
+        }
+        // code known: open + bonus loot (host syncs opened state)
+        this.objectives.uvLockerOpened = true;
+        this.world.setUvLockerOpened(true);
+        const loot = ['battery', 'medkit', 'bandage'];
+        let got = [];
+        for (const kind of loot) if (this.invUsed() < INVENTORY_SLOTS) { this.grantItem(kind); got.push(kind); }
+        this.toast('🟣 UV locker opened (' + this.world.lockerCode + ')! Loot: ' + (got.join(', ') || 'inventory full!'));
+        audio.pickup();
+        if (this.isHost) this.broadcastHostState(true);
+        else this.net?.emit('action', { type: 'task', missionId: '__uvlocker' });
+        break;
+      }
       case 'revive': break; // hold-to-revive handled in update
     }
   }
@@ -828,6 +943,7 @@ export class Game {
 
   takeDamage(amount) {
     const p = this.player;
+    if (this.cctvActive) { this.closeCCTV(); this.toast('📹 CCTV cut — IT FOUND YOU!'); }
     if (p.dead || p.escaped || p.downed || this.isMonster || p.infected) return;
     if (this.modeId === 'training') { audio.hurt(); this.toast('🎓 Training: that would have hurt! Monster behaviour learned.'); p.sanity = Math.max(20, p.sanity - 10); return; }
     p.health -= amount;
@@ -973,18 +1089,19 @@ export class Game {
     audio.growl(10, 0);
     this.broadcastHostState();
   }
-  reviveSelf() {
+  reviveSelf(sanityBonus = 0) {
     const p = this.player;
     if (!p.downed) return;
     p.downed = false; p.health = 50; p.bleed = 60;
-    audio.pickup(); this.toast('A teammate revived you!');
+    if (sanityBonus > 0) p.sanity = Math.min(100, p.sanity + sanityBonus);
+    audio.pickup(); this.toast('A teammate revived you!' + (sanityBonus ? ' (+sanity)' : ''));
   }
 
   // ---- Networking ----
   sendPlayerState() {
     if (!this.net) return;
     const p = this.player;
-    const sig = [p.x.toFixed(1), p.z.toFixed(1), p.yaw.toFixed(2), p.health | 0, p.flashlight, p.hidden, p.downed, p.infected].join('|');
+    const sig = [p.x.toFixed(1), p.z.toFixed(1), p.yaw.toFixed(2), p.health | 0, p.flashlight, p.uv, p.hidden, p.downed, p.infected].join('|');
     const nowMs = performance.now();
     if (sig === this.lastSentSig && nowMs - (this.lastSentAt || 0) < 500) return;
     this.lastSentSig = sig; this.lastSentAt = nowMs;
@@ -992,7 +1109,7 @@ export class Game {
       x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), yaw: +p.yaw.toFixed(3),
       crouch: p.crouch, hidden: p.hidden, downed: p.downed, escaped: p.escaped, dead: p.dead,
       flashlight: p.flashlight, moving: p.moving, running: p.running, health: Math.round(p.health),
-      noise: +p.noise.toFixed(2), hideSpotId: p.hideSpotId, sanity: Math.round(p.sanity), injury: Math.round(p.injury), infected: p.infected, look: this.look,
+      noise: +p.noise.toFixed(2), hideSpotId: p.hideSpotId, sanity: Math.round(p.sanity), injury: Math.round(p.injury), infected: p.infected, look: this.look, uv: p.uv, perks: this.perks,
     });
   }
   broadcastHostState(force = false) {
@@ -1009,7 +1126,7 @@ export class Game {
   handlePlayerState(s) {
     const r = this.remotes.get(s.id);
     if (!r) return;
-    Object.assign(r, { tx: s.x, tz: s.z, ty: s.y || 0, tyaw: s.yaw, crouch: s.crouch, hidden: s.hidden, downed: s.downed, escaped: s.escaped, dead: s.dead, flashlight: s.flashlight, moving: s.moving, running: s.running, health: s.health, noise: s.noise || 0, hideSpotId: s.hideSpotId || null, sanity: s.sanity ?? 100, injury: s.injury || 0, spectator: !!s.spectator, infected: !!s.infected, emote: s.emote || 0, emoteAt: s.emoteAt || 0, look: s.look || r.look || null });
+    Object.assign(r, { tx: s.x, tz: s.z, ty: s.y || 0, tyaw: s.yaw, crouch: s.crouch, hidden: s.hidden, downed: s.downed, escaped: s.escaped, dead: s.dead, flashlight: s.flashlight, moving: s.moving, running: s.running, health: s.health, noise: s.noise || 0, hideSpotId: s.hideSpotId || null, sanity: s.sanity ?? 100, injury: s.injury || 0, spectator: !!s.spectator, infected: !!s.infected, emote: s.emote || 0, emoteAt: s.emoteAt || 0, look: s.look || r.look || null, uv: !!s.uv, perks: Array.isArray(s.perks) ? s.perks : (r.perks || []) });
     if (this.isHost) this.checkEndConditions();
   }
   applyHostState(s) {
@@ -1024,6 +1141,7 @@ export class Game {
       if (this.objectives.weather && this.world.weather !== this.objectives.weather) this.applyWeather(this.objectives.weather);
       if (typeof this.objectives.power === 'boolean' && this.world.power !== this.objectives.power) this.world.setPower(this.objectives.power);
       for (const cid of this.objectives.openedCabinets || []) { const c = this.world.cabinets?.find(x => x.id === cid); if (c) c.opened = true; }
+      if (this.objectives.uvLockerOpened) this.world.setUvLockerOpened(true);
       for (const [pid, pos] of Object.entries(this.objectives.pushed || {})) {
         const it = this.world.pushables?.find(x => x.id === pid);
         if (it && (it.x !== pos.x || it.z !== pos.z)) this.world.pushFurniture(pid, pos.x - it.x, pos.z - it.z);
@@ -1054,7 +1172,37 @@ export class Game {
         if (this.isHost) this.solvePuzzle();
         break;
       case 'revive':
-        if (a.targetId === this.myId) this.reviveSelf();
+        if (a.targetId === this.myId) this.reviveSelf(Math.max(0, Math.min(40, a.sanityBonus || 0)));
+        break;
+      case 'ping':
+        this.addPing({ kind: a.kind, x: a.x, z: a.z, fromName: a.fromName });
+        break;
+      case 'radio':
+        audio.radioStatic(0.6);
+        this.toast('📻 ' + (a.fromName || 'Teammate') + ': ' + a.msg);
+        this.callbacks.onChat?.({ name: '📻 ' + (a.fromName || ''), text: a.msg });
+        break;
+      case 'emote': {
+        const r = this.remotes.get(a.from); if (r) { r.emote = a.emote; r.emoteAt = this.elapsed; }
+        audio.emote(a.emote || 0);
+        this.toast(EMOTES[a.emote]?.icon + ' ' + (a.fromName || 'Teammate') + ' ' + (EMOTES[a.emote]?.name || 'emotes'));
+        break;
+      }
+      case 'task':
+        if (this.isHost && a.missionId === '__power' && !this.objectives.power) {
+          this.objectives.power = true; this.world.setPower(true);
+          this.toast('💡 Teammate restored power!'); this.broadcastHostState(true);
+        } else if (this.isHost && a.missionId === '__uvlocker' && !this.objectives.uvLockerOpened) {
+          this.objectives.uvLockerOpened = true; this.world.setUvLockerOpened(true);
+          this.toast('🟣 A teammate opened the UV loot locker!'); this.broadcastHostState(true);
+        } else if (this.isHost && String(a.missionId || '').startsWith('__cabinet:')) {
+          const cid = a.missionId.slice(10);
+          if (!this.objectives.openedCabinets.includes(cid)) this.objectives.openedCabinets.push(cid);
+          this.broadcastHostState();
+        }
+        break;
+      case 'uvSlow': // host validates sender UV beam before slowing The Shadow
+        if (this.isHost) this.hostUvSlow(a.from, a.which);
         break;
       case 'monsterHit':
         if (a.targetId === this.myId) this.takeDamage(a.infection ? 55 : 40);
@@ -1110,6 +1258,45 @@ export class Game {
     }
   }
 
+  uvBeamHits(x, z, yaw, ai) {
+    if (!ai || ai.def.id !== 'shadow') return false;
+    const dx = ai.pos.x - x, dz = ai.pos.z - z, dist = Math.hypot(dx, dz);
+    if (dist > 18 || dist < 0.1) return false;
+    const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+    return (fx * dx + fz * dz) / dist > 0.86 && !this.world.losBlocked(x, z, ai.pos.x, ai.pos.z);
+  }
+  applyUvSlowFx(ai) {
+    audio.uvSizzle();
+    const spr = glowSprite(0xb26bff, 3.2, 0.85);
+    spr.position.set(ai.pos.x, 1.5, ai.pos.z);
+    this.scene.add(spr);
+    this.uvFx.push({ mesh: spr, until: this.elapsed + 1.1 });
+    this.toast('🟣 UV burns The Shadow — it recoils and slows!');
+  }
+  hostUvSlow(fromId, which) {
+    const ai = which === 1 ? this.monster2AI : this.monsterAI;
+    if (!ai || ai.def.id !== 'shadow' || ai.uvCooldown > 0) return;
+    const r = this.remotes.get(fromId);
+    if (!r || !r.uv || r.downed || r.dead || r.escaped) return; // must really have UV on
+    if (this.uvBeamHits(r.x, r.z, r.yaw, ai) && ai.applyUvSlow()) {
+      this.applyUvSlowFx(ai); this.broadcastHostState(true);
+    }
+  }
+  checkUvSlow() { // local player beam -> solo/host apply, co-op ask host
+    const p = this.player;
+    if (!p.uv || !p.flashlight || this.isMonster || p.downed || p.dead) return;
+    const ais = [this.monsterAI, this.monster2AI];
+    for (let i = 0; i < 2; i++) {
+      const ai = ais[i];
+      if (!ai || ai.def.id !== 'shadow') continue;
+      if (!this.uvBeamHits(p.x, p.z, p.yaw, ai)) continue;
+      if (this.isHost) { if (ai.applyUvSlow()) { this.applyUvSlowFx(ai); this.broadcastHostState(true); } }
+      else if (!this._uvAskAt || this.elapsed - this._uvAskAt > 3) {
+        this._uvAskAt = this.elapsed;
+        this.net?.emit('action', { type: 'uvSlow', which: i });
+      }
+    }
+  }
   survivorStates() {
     const list = [];
     if (!this.isMonster) list.push({ id: this.myId, escaped: this.player.escaped, dead: this.player.dead, downed: this.player.downed });
@@ -1192,7 +1379,7 @@ export class Game {
     if (p.dead || p.escaped) { p.moving = false; return; }
     const k = this.keys;
     let ix = 0, iz = 0;
-    if (this.inputEnabled) {
+    if (this.inputEnabled && !this.cctvActive) { // CCTV: locked in place, vulnerable
       if (k.KeyW || k.ArrowUp) iz -= 1;
       if (k.KeyS || k.ArrowDown) iz += 1;
       if (k.KeyA || k.ArrowLeft) ix -= 1;
@@ -1234,8 +1421,9 @@ export class Game {
     }
     // flashlight battery (tiers: bright >40, dim 15-40, flicker <15)
     if (p.flashlight && !this.isMonster) {
-      p.battery = Math.max(0, p.battery - dt * (100 / 210));
-      if (p.battery <= 0) { p.flashlight = false; this.toast('Flashlight died! Press R to swap a spare battery.'); }
+      // UV drains 2x; Battery Saver perk cuts all drain by 40%
+      p.battery = Math.max(0, p.battery - dt * (100 / 210) * (p.uv ? 2 : 1) * (this.hasPerk('battery') ? 0.6 : 1));
+      if (p.battery <= 0) { p.flashlight = false; p.uv = false; this.toast('Flashlight died! Press R to swap a spare battery.'); }
     }
     // random flashlight malfunction (more likely low battery / rain)
     if (!this.isMonster && !p.dead && !p.escaped) {
@@ -1252,7 +1440,7 @@ export class Game {
     // noise level feeds monster hearing + HUD
     p.noisePulse = Math.max(0, p.noisePulse - dt * 1.4);
     const baseNoise = p.hidden ? 0.02 : p.moving ? (p.running ? 0.9 : p.crouch ? 0.12 : 0.45) : 0.04;
-    p.noise = Math.min(1, Math.max(baseNoise, p.noisePulse) * (this.survivorDef?.quiet || 1));
+    p.noise = Math.min(1, Math.max(baseNoise, p.noisePulse) * (this.survivorDef?.quiet || 1) * (this.hasPerk('quiet') ? 0.55 : 1)); // Quiet Step perk
     if (p.y > 0.25) p.noise = Math.max(p.noise, 0.55); // jumping is loud
     // sanity: darkness / monster proximity / staring drains; light + teammates restore
     if (!this.isMonster && !p.dead && !p.escaped) {
@@ -1295,10 +1483,10 @@ export class Game {
     }
     const it = this.currentInteract;
     if (it?.type === 'revive' && (k.KeyE || this.touchUseHeld)) {
-      p.reviveProgress += dt / 3;
+      p.reviveProgress += dt / (this.hasPerk('revive') ? 1.8 : 3); // Fast Revive perk
       if (p.reviveProgress >= 1) {
         p.reviveProgress = 0; this.stats.revives++;
-        this.net?.emit('action', { type: 'revive', targetId: it.target.id });
+        this.net?.emit('action', { type: 'revive', targetId: it.target.id, sanityBonus: this.hasPerk('revive') ? 25 : 0 });
         this.toast('Teammate revived! +XP');
         audio.pickup();
       }
@@ -1320,7 +1508,7 @@ export class Game {
       const playersForAI = [];
       if (!this.isMonster) playersForAI.push({ id: this.myId, ...this.player });
       for (const r of this.remotes.values()) {
-        if (r.role !== 'monster') playersForAI.push({ id: r.id, x: r.x, z: r.z, yaw: r.yaw, crouch: r.crouch, hidden: r.hidden, running: r.running, moving: r.moving, flashlight: r.flashlight, downed: r.downed, dead: r.dead, escaped: r.escaped });
+        if (r.role !== 'monster') playersForAI.push({ id: r.id, x: r.x, z: r.z, yaw: r.yaw, crouch: r.crouch, hidden: r.hidden, hideSpotId: r.hideSpotId, noise: r.noise, running: r.running, moving: r.moving, flashlight: r.flashlight, downed: r.downed, dead: r.dead, escaped: r.escaped });
       }
       const victim = this.monsterAI.update(dt, playersForAI);
       if (this.monster2AI) {
@@ -1374,13 +1562,41 @@ export class Game {
         const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
         const dot = dist > 0.1 ? (fx * (mp.x - p.x) + fz * (mp.z - p.z)) / dist : 0;
         const revealed = (p.flashlight && dot > 0.82 && dist < 20) || dist < 3;
-        const target = revealed ? 1 : 0.06;
+        const target = this.cctvActive ? 0.9 : revealed ? 1 : 0.06; // CCTV night vision sees it
         const mat = this.monsterMesh.userData.mat;
         if (mat) { mat.transparent = true; mat.opacity += (target - mat.opacity) * Math.min(1, dt * 6); }
       }
       // audio: tension, heartbeat, breathing/growls
       const danger = clamp(1 - dist / 26, 0, 1) * (mp.state === 'chase' ? 1 : 0.55);
       audio.setTension(this.objectives.ended ? 0 : danger);
+      // v2.7 audio occlusion: LOS check at 5Hz drives the monster low-pass.
+      this.occlTimer -= dt;
+      if (this.occlTimer <= 0) {
+        this.occlTimer = 0.2;
+        audio.setOcclusion(dist > 3 && this.world.losBlocked(p.x, p.z, mp.x, mp.z) ? 1 : 0);
+      }
+      // monster footsteps (occluded bus), rate by chase/patrol
+      this.monStepTimer -= dt;
+      if (this.monStepTimer <= 0) {
+        this.monStepTimer = mp.state === 'chase' ? 0.42 : 0.72;
+        if ((mp.speed || 0) > 0.08 && dist < 26 && !mp.silent)
+          audio.monsterFootstep(dist, clamp(Math.sin(Math.atan2(mp.x - p.x, mp.z - p.z) + p.yaw), -1, 1) * -1);
+      }
+      // UV slow beam + UV code reading, 6Hz
+      this.uvTimer -= dt;
+      if (this.uvTimer <= 0) {
+        this.uvTimer = 0.16;
+        this.checkUvSlow();
+        if (p.uv && p.flashlight) for (const d of this.world.uvCodes) {
+          if (d.seen || d.mesh.material.opacity < 0.45) continue;
+          if (Math.hypot(d.x - p.x, d.z - p.z) > 15) continue;
+          d.seen = true;
+          if (d.kind === 'locker') { this.uvKnown.locker = true; this.toast('🟣 UV code read: LOCKER ' + d.code + ' — memorised!'); }
+          else if (d.kind === 'keypad') { this.uvKnown.keypad = true; this.toast('🟣 UV code read: KEYPAD ' + d.code + ' — memorised!'); }
+          else this.toast('🟣 UV writing: "' + d.code + '" ' + d.label.replace(/·/g, '').trim() + '…');
+          audio.pickup();
+        }
+      }
       audio.heartbeat(mp.silent ? danger * 0.25 : (mp.state === 'chase' ? clamp(1 - dist / 20, 0.15, 1) : danger * 0.5) * (1 + (100 - p.sanity) / 160), dt);
       this.audioTimer -= dt;
       if (this.audioTimer <= 0) {
@@ -1423,6 +1639,8 @@ export class Game {
       }
     }
     const mp = this.updateMonster(dt);
+    this.world.uvState.on = !!(p.uv && p.flashlight && !p.dead && !p.escaped);
+    this.world.uvState.x = p.x; this.world.uvState.z = p.z; this.world.uvState.yaw = p.yaw;
     this.world.update(dt, this.elapsed, p);
 
     // camera
@@ -1440,7 +1658,15 @@ export class Game {
     const flick = p.torchMalfunction > 0 ? (Math.random() < 0.55 ? 0.05 : 0.7)
       : p.battery < 15 && p.flashlight ? (Math.random() < 0.22 ? 0.2 : 0.75)
       : p.battery < 40 ? 0.82 : 1;
-    this.torch.intensity = p.flashlight && !p.dead && !p.escaped ? 60 * flick : 0;
+    if (this._uvVisual !== p.uv) { // recolour EXISTING light — no new real light
+      this._uvVisual = p.uv;
+      const col = p.uv ? 0x8a3ffc : torchById(this.look?.torch).color;
+      this.torch.color.setHex(col);
+      this.torch.angle = p.uv ? 0.5 : 0.62;
+      if (this.beamCone) this.beamCone.children[0].material.color.setHex(col);
+      this.fillLight.color.setHex(p.uv ? 0x9a6aff : 0xbfd4ff);
+    }
+    this.torch.intensity = p.flashlight && !p.dead && !p.escaped ? (p.uv ? 46 : 60) * flick : 0;
     this.torch.position.copy(this.camera.position);
     this.camera.getWorldDirection(this._dir);
     this.torch.target.position.copy(this.camera.position).addScaledVector(this._dir, 12);
@@ -1469,7 +1695,10 @@ export class Game {
       r.mesh.position.set(r.x, r.y, r.z);
       r.mesh.rotation.y = r.yaw;
       r.mesh.visible = !r.hidden && !r.escaped && r.role !== 'monster';
-      if (r.mesh.userData.cone) r.mesh.userData.cone.visible = r.flashlight && !r.downed;
+      if (r.mesh.userData.cone) {
+        r.mesh.userData.cone.visible = r.flashlight && !r.downed;
+        if (r._coneUv !== r.uv) { r._coneUv = r.uv; r.mesh.userData.cone.material.color.setHex(r.uv ? 0x9a5aff : torchById(r.look?.torch).color); }
+      }
       animateFigure(r.mesh, r.animT, r.moving ? (r.running ? 1.4 : 0.8) : 0, r.crouch, r.downed, r.emote ?? -1, this.elapsed - (r.emoteAt ?? -99));
     }
 
@@ -1608,6 +1837,61 @@ export class Game {
       if (this.modeId === 'training') { o.timer = 9999; if (p.health < 100) p.health = 100; }
     }
 
+    // ---- v2.7 sanity hallucinations (client-only, cheap DOM, no damage) ----
+    if (!this.isMonster && !p.dead && !p.escaped && this.settings.hallucinations !== false && p.sanity < 25 && !this.objectives.ended) {
+      const inten = clamp((25 - p.sanity) / 25, 0, 1); // worse near 0 sanity
+      this.halluTimer -= dt;
+      if (this.halluTimer <= 0) {
+        this.halluTimer = 7 - inten * 4.5 + Math.random() * 2;
+        const pan = Math.random() < 0.5 ? -0.9 : 0.9;
+        audio.fakeFootstep(pan, inten);
+        setTimeout(() => { if (!this.destroyed) audio.fakeFootstep(pan * 0.7, inten); }, 380);
+        if (this.elHallu) {
+          this.elHallu.style.opacity = String(0.35 + inten * 0.6);
+          this.elHallu.style.transform = pan < 0 ? 'scaleX(1)' : 'scaleX(-1)';
+          setTimeout(() => { if (this.elHallu) this.elHallu.style.opacity = '0'; }, 260 + inten * 300);
+        }
+        if (inten > 0.35 && this.elStatic) {
+          audio.hallucinationStatic(inten);
+          this.elStatic.style.opacity = String(0.25 + inten * 0.5);
+          setTimeout(() => { if (this.elStatic) this.elStatic.style.opacity = '0'; }, 220);
+        }
+      }
+    } else if (this.elHallu && this.elHallu.style.opacity !== '0') this.elHallu.style.opacity = '0';
+    // ---- v2.7 visual heartbeat (CSS edge pulse, synced to heartbeat rate) ----
+    if (this.elHeart) {
+      const distH = Math.hypot(mp.x - p.x, mp.z - p.z);
+      const inten = (this.isMonster || p.dead || this.settings.heartbeatPulse === false || this.objectives.ended) ? 0
+        : clamp(1 - distH / 22, 0, 1) * (mp.state === 'chase' ? 1 : 0.45) * (mp.silent ? 0.3 : 1);
+      if (inten > 0.04) {
+        const period = 1.05 - inten * 0.55; // same rate as audio heartbeat
+        this.heartPhase = (this.heartPhase + dt / period) % 1;
+        const wave = Math.max(0, 1 - Math.abs(this.heartPhase - 0.12) * 6) + Math.max(0, 1 - Math.abs(this.heartPhase - 0.32) * 7) * 0.6;
+        const op = Math.round(inten * wave * 0.55 * 50) / 50;
+        if (op !== this._heartShown) { this._heartShown = op; this.elHeart.style.opacity = String(op); }
+      } else if (this._heartShown !== 0) { this._heartShown = 0; this.elHeart.style.opacity = '0'; }
+    }
+    // UV sizzle FX fade
+    for (let i = this.uvFx.length - 1; i >= 0; i--) {
+      const fx = this.uvFx[i];
+      fx.mesh.material.opacity = Math.max(0, (fx.until - this.elapsed)) * 0.8;
+      fx.mesh.scale.multiplyScalar(1 + dt * 1.6);
+      if (this.elapsed > fx.until) { this.scene.remove(fx.mesh); this.uvFx.splice(i, 1); }
+    }
+    // CCTV static interference when monster nears the active camera (6Hz)
+    if (this.cctvActive && this.world.cctv) {
+      this.cctvTimer -= dt;
+      if (this.cctvTimer <= 0) {
+        this.cctvTimer = 0.16;
+        const cam = this.world.cctv.cameras[this.cctvIdx];
+        const dCam = Math.hypot(mp.x - cam.x, mp.z - cam.z);
+        const dCam2 = this.monster2AI ? Math.hypot(this.monster2AI.pos.x - cam.x, this.monster2AI.pos.z - cam.z) : 99;
+        const near = Math.min(dCam, dCam2);
+        if (this.elCctvStatic) this.elCctvStatic.style.opacity = String(near < 9 ? clamp(1 - near / 9, 0.15, 0.92) : 0.06);
+        if (near < 5 && Math.random() < 0.5) audio.hallucinationStatic(0.7);
+      }
+    }
+
     // networking sync
     this.syncTimer -= dt;
     if (this.net && this.syncTimer <= 0) {
@@ -1650,15 +1934,36 @@ export class Game {
         sanity: Math.round(p.sanity), noise: p.noise, injury: Math.round(p.injury),
         inv: { ...p.inv }, invUsed: this.invUsed(), invSlots: INVENTORY_SLOTS,
         torchMalfunction: p.torchMalfunction > 0, difficulty: this.difficulty.label, mode: this.mode.name, infected: p.infected, teamMissions: this.teamMissions, spectator: this.isSpectator || p.spectator,
+        uv: p.uv, perks: this.perks, cctv: this.cctvActive,
       });
     }
 
-    this.renderer.render(this.scene, this.camera);
+    if (this.cctvActive && this.world.cctv) {
+      if (this.quality.hd === 0) {
+        // Low: schematic blips at ~10fps, no 3D pass at all (overlay is opaque)
+        this._cctvDrawAt = this._cctvDrawAt || 0;
+        if (this.elapsed - this._cctvDrawAt > 0.1) { this._cctvDrawAt = this.elapsed; this.drawCctvSchematic(); }
+        if (this.elCctvCanvas) this.elCctvCanvas.classList.remove('hidden');
+      } else {
+        if (this.elCctvCanvas) this.elCctvCanvas.classList.add('hidden');
+        const cam = this.world.cctv.cameras[this.cctvIdx];
+        const sway = Math.sin(this.elapsed * 0.35 + this.cctvIdx) * 1.6; // slow pan
+        this.cctvCam.aspect = this.camera.aspect; this.cctvCam.updateProjectionMatrix();
+        this.cctvCam.position.set(cam.x, cam.y, cam.z);
+        this.cctvCam.lookAt(cam.tx + sway, 1.1, cam.tz);
+        this.renderer.render(this.scene, this.cctvCam); // single pass, replaces player view
+      }
+    } else this.renderer.render(this.scene, this.camera);
   }
 
   destroy() {
     this.destroyed = true;
     document.body.classList.remove('hd-on');
+    this.closeCCTV();
+    if (this.elHeart) this.elHeart.style.opacity = '0';
+    if (this.elHallu) this.elHallu.style.opacity = '0';
+    if (this.elStatic) this.elStatic.style.opacity = '0';
+    audio.setOcclusion(0);
     document.getElementById('hd-grain')?.classList.add('hidden');
     this.abort.abort();
     audio.stopAmbience();

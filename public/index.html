@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.6 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.7 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.6.0">
+<link rel="stylesheet" href="css/style.css?v=2.7.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -48,7 +48,7 @@
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.6.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.7.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -142,6 +142,9 @@
     <h3>Backpack</h3><div id="backpack-grid" class="card-grid"></div>
     <h3>Flashlight Skin</h3><div id="torch-grid" class="card-grid"></div>
     <h3>Emotes (N / EMOTE button in game)</h3><div id="emote-grid" class="card-grid"></div>
+    <h3>⭐ Survivor Perks (XP-unlocked)</h3>
+    <p class="hint" id="perk-hint"></p>
+    <div id="perk-grid" class="card-grid"></div>
     <button class="mbtn" data-back>← Back</button>
   </div>
 </section>
@@ -241,6 +244,8 @@
     <label class="set-row">Resolution <span id="res-label">100%</span> <input type="range" id="set-resolution" min="50" max="100" step="5"></label>
     <label class="set-row check"><input type="checkbox" id="set-fps"> Show FPS meter</label>
     <label class="set-row check"><input type="checkbox" id="set-invert"> Invert look Y</label>
+    <label class="set-row check"><input type="checkbox" id="set-hallucinations"> 👻 Sanity hallucinations (low-sanity effects)</label>
+    <label class="set-row check"><input type="checkbox" id="set-heartbeat"> 💓 Visual heartbeat pulse (screen edge)</label>
     <p class="hint">Quality applies to the next match. Dynamic resolution keeps frame rate playable on phones automatically.</p>
     <button class="mbtn" data-back>← Back</button>
   </div>
@@ -252,9 +257,10 @@
     <h2>How to Play</h2>
     <p><b>Goal:</b> Find all keys/fuses → solve the puzzle terminal → escape through the green door before time runs out. The monster is hunting the whole time.</p>
     <h3>PC controls</h3>
-    <p>WASD move · Mouse look (click game to lock) · <b>Shift</b> run · <b>C</b> crouch · <b>Space</b> jump · <b>F</b> flashlight (shake-fix malfunction) · <b>E</b> interact / hold to revive · <b>H</b> medkit · <b>B</b> bandage · <b>G</b> throw noise bottle · <b>V</b> barricade door · <b>R</b> swap battery · <b>X</b> drop item · Esc pause</p>
+    <p>WASD move · Mouse look (click game to lock) · <b>Shift</b> run · <b>C</b> crouch · <b>Space</b> jump · <b>F</b> flashlight (shake-fix malfunction) · <b>L</b> UV light · <b>E</b> interact / hold to revive · <b>H</b> medkit · <b>B</b> bandage · <b>G</b> throw noise bottle · <b>V</b> barricade door · <b>R</b> swap battery · <b>X</b> drop item · Esc pause</p>
+    <p>🟣 <b>UV light (L / UV button):</b> reveals hidden wall codes (locker + keypad), drains battery 2x, and briefly slows The Shadow. 📹 <b>CCTV:</b> Hospital/Lab/Prison security room monitors — Q/E switch camera, P ping the monster, X exit (you are vulnerable while watching!). ⭐ Equip XP-unlocked <b>Perks</b> in Characters.</p>
     <h3>Mobile controls</h3>
-    <p>Left joystick to move, drag right side to look. Buttons: USE, JUMP, CROUCH, RUN, LIGHT, HEAL, BANDAGE, THROW, BARRICADE. Watch sanity, noise and injury bars! Landscape recommended.</p>
+    <p>Left joystick to move, drag right side to look. Buttons: USE, JUMP, CROUCH, RUN, LIGHT, UV, HEAL, BANDAGE, THROW, BARRICADE. Watch sanity, noise and injury bars! Landscape recommended.</p>
     <h3>Survival tips</h3>
     <ul>
       <li>🔦 Flashlight reveals The Shadow but drains battery — grab batteries.</li>
@@ -276,6 +282,21 @@
   <div id="hd-grain" class="hidden"></div>
   <div id="error-banner" class="hidden"></div>
   <div id="damage-flash"></div>
+  <div id="heartbeat-pulse"></div>
+  <div id="hallucination"></div>
+  <div id="hud-static"></div>
+  <div id="cctv-overlay" class="hidden">
+    <div id="cctv-scanlines"></div>
+    <div id="cctv-static"></div>
+    <canvas id="cctv-canvas" class="hidden" width="640" height="420"></canvas>
+    <div id="cctv-label">📹 CAM 1</div>
+    <div id="cctv-btns">
+      <button id="btn-cctv-prev" class="cctv-btn">◀ CAM</button>
+      <button id="btn-cctv-ping" class="cctv-btn">📍 PING MONSTER</button>
+      <button id="btn-cctv-next" class="cctv-btn">CAM ▶</button>
+      <button id="btn-cctv-exit" class="cctv-btn exit">✖ EXIT</button>
+    </div>
+  </div>
   <div id="hud" class="hidden">
     <div id="hud-top">
       <div id="hud-objective"></div>
@@ -288,7 +309,7 @@
     <div id="hud-bars">
       <div class="bar-row"><span>❤️</span><div class="bar"><div id="bar-health" class="fill health"></div></div></div>
       <div class="bar-row"><span>⚡</span><div class="bar"><div id="bar-stamina" class="fill stamina"></div></div></div>
-      <div class="bar-row" id="row-battery"><span>🔦</span><div class="bar"><div id="bar-battery" class="fill battery"></div></div><span id="hud-medkits"></span></div>
+      <div class="bar-row" id="row-battery"><span>🔦</span><div class="bar"><div id="bar-battery" class="fill battery"></div></div><span id="hud-medkits"></span><span id="hud-uv" class="hidden">🟣 UV</span></div>
       <div class="bar-row"><span>🧠</span><div class="bar"><div id="bar-sanity" class="fill sanity"></div></div></div>
       <div class="bar-row"><span>🔊</span><div class="bar"><div id="bar-noise" class="fill noise"></div></div><span id="hud-injury"></span></div>
       <div id="hud-inventory"></div>
@@ -364,6 +385,6 @@ window.__seBootTimer = setTimeout(function () {
   }
 }, 12000);
 </script>
-<script type="module" src="js/main.js?v=2.6.0"></script>
+<script type="module" src="js/main.js?v=2.7.0"></script>
 </body>
 </html>

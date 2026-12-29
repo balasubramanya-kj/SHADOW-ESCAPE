@@ -3,6 +3,9 @@ import { randomUUID } from 'node:crypto';
 
 const CODE_CHARS = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 export const MAX_PLAYERS = 6;
+export const PERK_IDS = ['quiet', 'battery', 'revive'];
+export const sanitizePerks = perks => Array.isArray(perks)
+  ? [...new Set(perks.filter(id => PERK_IDS.includes(id)))].slice(0, 2) : [];
 const RECONNECT_GRACE_MS = 90_000;
 
 export class RoomManager {
@@ -15,7 +18,7 @@ export class RoomManager {
     return code;
   }
 
-  create({ name, outfit, isPublic, password, look }) {
+  create({ name, outfit, isPublic, password, look, perks }) {
     const code = this.makeCode();
     const room = {
       code, isPublic: !!isPublic, state: 'lobby', // lobby | playing
@@ -26,17 +29,18 @@ export class RoomManager {
       lastHostState: null, createdAt: Date.now(),
     };
     this.rooms.set(code, room);
-    const player = this.addPlayer(room, { name, outfit, look });
+    const player = this.addPlayer(room, { name, outfit, look, perks });
     room.hostId = player.id;
     return { room, player };
   }
 
-  addPlayer(room, { name, outfit, look, spectator }) {
+  addPlayer(room, { name, outfit, look, spectator, perks }) {
     const player = {
       id: randomUUID().slice(0, 8), token: randomUUID(),
       name: String(name || 'Survivor').slice(0, 16) || 'Survivor',
       outfit: String(outfit || 'default').slice(0, 24),
       look: look && typeof look === 'object' ? { survivor: String(look.survivor||'default').slice(0,24), hair: String(look.hair||'cap').slice(0,24), backpack: String(look.backpack||'none').slice(0,24), torch: String(look.torch||'classic').slice(0,24) } : null,
+      perks: sanitizePerks(perks),
       role: spectator ? 'spectator' : 'survivor', ready: !!spectator, connected: true, socketId: null,
       state: null, disconnectedAt: null,
     };
@@ -44,7 +48,7 @@ export class RoomManager {
     return player;
   }
 
-  join(code, { name, outfit, token, password, look, spectator }) {
+  join(code, { name, outfit, token, password, look, spectator, perks }) {
     const room = this.rooms.get(String(code || '').toUpperCase());
     if (!room) return { error: 'Room not found. Check the code.' };
     // Reconnect with token restores the same seat.
@@ -59,18 +63,18 @@ export class RoomManager {
     const specs = [...room.players.values()].filter(p => p.role === 'spectator').length;
     if (!spectator && active >= MAX_PLAYERS) return { error: 'Room is full (6 players).' };
     if (spectator && specs >= 6) return { error: 'Spectator seats full.' };
-    const player = this.addPlayer(room, { name, outfit, look, spectator });
+    const player = this.addPlayer(room, { name, outfit, look, spectator, perks });
     return { room, player };
   }
 
-  quickJoin({ name, outfit, look }) {
+  quickJoin({ name, outfit, look, perks }) {
     for (const room of this.rooms.values()) {
       if (room.isPublic && !room.password && room.state === 'lobby' && [...room.players.values()].filter(p=>p.role!=='spectator').length < MAX_PLAYERS) {
-        const player = this.addPlayer(room, { name, outfit, look });
+        const player = this.addPlayer(room, { name, outfit, look, perks });
         return { room, player };
       }
     }
-    return this.create({ name, outfit, look, isPublic: true });
+    return this.create({ name, outfit, look, perks, isPublic: true });
   }
 
   disconnect(room, player) {
@@ -111,7 +115,7 @@ export class RoomManager {
       teamMissions: room.teamMissions,
       settings: room.settings, hostId: room.hostId, seed: room.seed,
       players: [...room.players.values()].map(p => ({
-        id: p.id, name: p.name, outfit: p.outfit, look: p.look, role: p.role,
+        id: p.id, name: p.name, outfit: p.outfit, look: p.look, perks: p.perks || [], role: p.role,
         ready: p.ready, connected: p.connected,
       })),
     };

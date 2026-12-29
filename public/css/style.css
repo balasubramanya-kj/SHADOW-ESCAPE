@@ -1,4 +1,4 @@
-/* SHADOW ESCAPE V2.0 — dark cinematic UI */
+/* SHADOW ESCAPE V2.7 — dark cinematic UI */
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 :root {
   --bg: #07080d; --panel: rgba(16, 18, 28, 0.92); --line: #2c3049;
@@ -227,3 +227,35 @@ body.hd-on #vignette { background:radial-gradient(ellipse at center, transparent
 #loader-bar-wrap { width:min(320px,80vw); height:8px; margin:14px auto 0; background:rgba(255,255,255,.12); border-radius:99px; overflow:hidden; }
 #loader-bar { display:block; height:100%; width:30%; background:linear-gradient(90deg,#e23b4e,#ffd34d); border-radius:99px; transition:width .3s; }
 #hud-fps { text-shadow:0 1px 4px #000; }
+
+/* ===== v2.7 UV / CCTV / hallucinations / heartbeat (cheap, no backdrop blur) ===== */
+#hud-uv { font-weight:900; color:#c49aff; text-shadow:0 0 10px #8a3ffc; font-size:13px; }
+.tbtn.uv-btn { border-color:rgba(154,90,255,.65); color:#d9b3ff; }
+.tbtn.uv-btn.active { background:rgba(122,58,226,.75); color:#fff; border-color:#c49aff; }
+#heartbeat-pulse { position:absolute; inset:0; pointer-events:none; z-index:4; opacity:0;
+  background:radial-gradient(ellipse at center, transparent 58%, rgba(201,42,62,.5) 100%); }
+#hallucination { position:absolute; inset:0; pointer-events:none; z-index:4; opacity:0; transition:opacity .18s;
+  background:
+    radial-gradient(ellipse 34% 62% at 4% 78%, rgba(0,0,0,.92), transparent 70%),
+    radial-gradient(ellipse 20% 40% at 7% 42%, rgba(10,6,20,.85), transparent 70%); }
+#hud-static { position:absolute; inset:0; pointer-events:none; z-index:4; opacity:0;
+  background-image:repeating-conic-gradient(rgba(255,255,255,.14) 0 .0001turn, transparent .0002turn .0004turn);
+  background-size:140px 140px; mix-blend-mode:overlay; }
+#cctv-overlay { position:absolute; inset:0; z-index:7; pointer-events:none; }
+#cctv-scanlines { position:absolute; inset:0; opacity:.5;
+  background:repeating-linear-gradient(0deg, rgba(0,0,0,.28) 0 2px, transparent 2px 5px),
+             radial-gradient(ellipse at center, transparent 55%, rgba(0,20,8,.65) 100%); }
+#cctv-static { position:absolute; inset:0; opacity:.06;
+  background-image:repeating-conic-gradient(rgba(190,255,210,.2) 0 .0001turn, transparent .0002turn .0004turn);
+  background-size:120px 120px; mix-blend-mode:overlay; }
+#cctv-canvas { position:absolute; left:50%; top:46%; transform:translate(-50%,-50%);
+  width:min(92vw,760px); height:auto; background:#04120a; border:2px solid #2eff8a; border-radius:10px; }
+#cctv-label { position:absolute; top:max(14px,env(safe-area-inset-top)); left:16px; color:#2eff8a;
+  font-family:ui-monospace,monospace; font-weight:900; font-size:clamp(15px,3vw,22px);
+  text-shadow:0 0 12px rgba(46,255,138,.8), 0 2px 6px #000; letter-spacing:1px; }
+#cctv-btns { position:absolute; left:50%; bottom:max(18px,env(safe-area-inset-bottom)); transform:translateX(-50%);
+  display:flex; gap:10px; pointer-events:auto; flex-wrap:wrap; justify-content:center; width:96vw; }
+.cctv-btn { background:rgba(4,24,12,.85); color:#2eff8a; border:2px solid #2eff8a; border-radius:999px;
+  padding:13px 20px; font-weight:900; font-size:15px; cursor:pointer; touch-action:manipulation; }
+.cctv-btn:active { background:rgba(46,255,138,.35); }
+.cctv-btn.exit { color:#ff8a96; border-color:#e23b4e; background:rgba(40,6,12,.85); }

@@ -1,4 +1,4 @@
-// SHADOW ESCAPE V2.6 server — Express static + Socket.IO multiplayer.
+// SHADOW ESCAPE V2.7 server — Express static + Socket.IO multiplayer.
 // Host-authoritative gameplay: the room host runs monster AI + objectives and
 // broadcasts state; the server validates room rules and relays transforms.
 import express from 'express';
@@ -6,12 +6,12 @@ import { createServer } from 'node:http';
 import { Server } from 'socket.io';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { RoomManager, MAX_PLAYERS } from './rooms.js';
+import { RoomManager, MAX_PLAYERS, sanitizePerks } from './rooms.js';
 import { persistence } from './persistence.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-export const VERSION = '2.6.0';
+export const VERSION = '2.7.0';
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));
@@ -77,7 +77,7 @@ io.on('connection', (socket) => {
     sendRoom();
   }
 
-  socket.on('createRoom', (d = {}) => enter(rooms.create({ name: d.name, outfit: d.outfit, look: d.look, isPublic: d.isPublic, password: d.password })));
+  socket.on('createRoom', (d = {}) => enter(rooms.create({ name: d.name, outfit: d.outfit, look: d.look, perks: d.perks, isPublic: d.isPublic, password: d.password })));
   socket.on('registerPresence', (name) => { const n = String(name||'').slice(0,16); if (n) presence.set(n, socket.id); });
   socket.on('friendStatus', (names) => {
     const list = Array.isArray(names) ? names.slice(0, 50).map(n => String(n).slice(0,16)) : [];
@@ -96,6 +96,7 @@ io.on('connection', (socket) => {
 
   socket.on('setReady', (ready) => { if (player) { player.ready = !!ready; sendRoom(); } });
   socket.on('setOutfit', (outfit) => { if (player) { player.outfit = String(outfit).slice(0, 24); sendRoom(); } });
+  socket.on('setPerks', (perks) => { if (player) { player.perks = sanitizePerks(perks); sendRoom(); } });
   socket.on('setLook', (look) => { if (player && look && typeof look === 'object') { player.look = { survivor:String(look.survivor||'default').slice(0,24), hair:String(look.hair||'cap').slice(0,24), backpack:String(look.backpack||'none').slice(0,24), torch:String(look.torch||'classic').slice(0,24) }; sendRoom(); } });
 
   socket.on('setRole', (role) => {
@@ -152,7 +153,7 @@ io.on('connection', (socket) => {
       health: clampNum(s.health, 0, 100),
       noise: clampNum(s.noise, 0, 1), hideSpotId: s.hideSpotId ? String(s.hideSpotId).slice(0, 32) : null,
       sanity: clampNum(s.sanity ?? 100, 0, 100), injury: clampNum(s.injury, 0, 100),
-      spectator: !!s.spectator, infected: !!s.infected,
+      spectator: !!s.spectator, infected: !!s.infected, uv: !!s.uv, perks: sanitizePerks(s.perks),
       emote: clampNum(s.emote, 0, 9), emoteAt: clampNum(s.emoteAt, 0, 1e15),
       look: s.look && typeof s.look === 'object' ? { survivor: String(s.look.survivor||'default').slice(0,24), hair: String(s.look.hair||'cap').slice(0,24), backpack: String(s.look.backpack||'none').slice(0,24), torch: String(s.look.torch||'classic').slice(0,24) } : null,
     };
@@ -195,7 +196,9 @@ io.on('connection', (socket) => {
       a = { type:'radio', msg: cleanChat(a.msg).slice(0, 60) };
       if (!a.msg) return;
     }
-    const allowed = ['pickup','pickupDenied','door','puzzleSolved','revive','monsterHit','escape','downed','fakeSound','note','noise','barricade','push','ping','radio','emote','vote','sabotage','cure','rescue','signal','task','infect','traitorReveal'];
+    if (a.type === 'uvSlow') a = { type: 'uvSlow', which: a.which === 1 ? 1 : 0 }; // host validates beam
+    if (a.type === 'revive') a = { type: 'revive', targetId: String(a.targetId || '').slice(0, 32), sanityBonus: clampNum(a.sanityBonus, 0, 40) };
+    const allowed = ['pickup','pickupDenied','door','puzzleSolved','revive','monsterHit','escape','downed','fakeSound','note','noise','barricade','push','ping','radio','emote','vote','sabotage','cure','rescue','signal','task','infect','traitorReveal','uvSlow'];
     if (!allowed.includes(a.type)) return;
     socket.to(room.code).emit('action', { ...a, from: player.id, fromName: player.name });
   });

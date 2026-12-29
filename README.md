@@ -1,4 +1,4 @@
-# 👁️ SHADOW ESCAPE V2.6
+# 👁️ SHADOW ESCAPE V2.7
 
 A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
 1–6 players co-op (or one player as the monster) across 6 haunted maps (12 after Stage 2), hunted by
@@ -20,8 +20,8 @@ Find all **keys/fuses** → solve the **puzzle terminal** → escape through the
 **green door** before the countdown ends. The monster hunts the whole time.
 
 - **PC:** WASD + mouse (click to lock), Shift run, C crouch, Space jump,
-  F flashlight, E interact (hold to revive), H medkit, Esc pause.
-- **Mobile:** left joystick, drag to look, USE/JUMP/CROUCH/RUN/LIGHT/HEAL buttons.
+  F flashlight, L UV light, E interact (hold to revive), H medkit, Esc pause.
+- **Mobile:** left joystick, drag to look, USE/JUMP/CROUCH/RUN/LIGHT/UV/HEAL buttons.
   Landscape recommended; installable as a PWA (browser menu → Add to Home Screen).
 - **Multiplayer:** CREATE ROOM → share the 5-letter code / invite link.
   Quick Match for instant public rooms. Reconnect automatically if you drop.
@@ -177,3 +177,24 @@ wet floor sheen, HD moon/stars, monster eye glow + rim light.
 Errors: global error catcher shows an on-screen error code (screenshot it),
 frame errors recover instead of freezing, corrupt localStorage is sanitized,
 CDN load watchdog with retry, loader progress bar.
+
+## 🆕 v2.7.0 — UV / CCTV / Perks release
+- 🟣 **UV flashlight** (L / UV button): reuses the existing flashlight light
+  (purple, narrower — no new real light), 2x battery drain, reveals seeded
+  hidden wall codes (bonus loot locker + keypad code, identical for co-op),
+  and briefly slows The Shadow (host-validated, 7s cooldown, no permastun).
+- 👻 **Sanity hallucinations** below 25% sanity: fake directional footsteps,
+  corner shadow flickers, HUD static — client-only, no damage, toggle in Settings.
+- 📹 **CCTV security room** in Hospital/Lab/Prison: monitor bank, 6 fixed
+  cameras, night-vision view that *replaces* the main render pass (zero extra
+  passes; Low quality = top-down schematic blips), static interference when the
+  monster nears a camera, ping monster location to teammates, exit anytime,
+  vulnerable while watching.
+- 🔊 **Audio occlusion**: monster growl/breath/footsteps run through one
+  low-pass bus — muffled behind walls/closed doors, clear when opened (5Hz LOS).
+  💓 Visual heartbeat edge pulse synced to the heartbeat rate (toggle in Settings).
+- ⭐ **Survivor Perks** (Characters screen, XP-unlocked, 1 slot / 2 from Lv8):
+  Quiet Step (-45% noise, Lv2), Battery Saver (-40% drain, Lv3),
+  Fast Revive (Lv5). Shown in lobby, synced, host-respected, no pay-to-win.
+- FPS safeguards kept: real point lights capped Low 2 / Med 3 / High 5 /
+  Ultra 6, glow sprites, throttled AI/network/HUD, dynamic resolution.

@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.6 — shared game data (original content only).
-export const VERSION = '2.6.0';
+// SHADOW ESCAPE V2.7 — shared game data (original content only).
+export const VERSION = '2.7.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,
@@ -184,6 +184,15 @@ export const PERSONALITIES = {
   phantom: { aggression:0.6, patience:0.5, curiosity:0.85, label:'Trickster — lures and ambushes' },
 };
 export const INVENTORY_SLOTS = 6;
+// v2.7 Survivor Perks: XP/level-unlocked, equippable (1 slot, 2 from level 8).
+export const PERKS = [
+  { id:'quiet',   name:'Quiet Step',    icon:'🤫', unlockLevel:2, desc:'-45% movement noise. The Stalker hears you much later.' },
+  { id:'battery', name:'Battery Saver', icon:'🔋', unlockLevel:3, desc:'Flashlight + UV drain 40% slower.' },
+  { id:'revive',  name:'Fast Revive',   icon:'⛑️', unlockLevel:5, desc:'Revive 40% faster; revived teammate regains +25 sanity.' },
+];
+export const perkById = id => PERKS.find(p => p.id === id) || null;
+export const perkSlotsForLevel = level => level >= 8 ? 2 : 1;
+export const CCTV_MAPS = ['hospital', 'lab', 'prison'];
 export const mapById = id => MAPS.find(m => m.id === id) || MAPS[0];
 export const monsterById = id => MONSTERS.find(m => m.id === id) || MONSTERS[0];
 export const personalityOf = def => PERSONALITIES[def?.id] || { aggression:.6, patience:.6, curiosity:.6, label:'Unpredictable' };

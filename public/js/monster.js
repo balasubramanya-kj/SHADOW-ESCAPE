@@ -25,6 +25,7 @@ export class MonsterAI {
     this.speedFactor = 0; this.detection = 0; // 0..1 highest current detection
     this.events = []; // {type:'fakeSound'|'teleport'|'vent'|'spotted', ...}
     this.senseTimer = 0; this._cachedBest = null; this._cachedDet = 0;
+    this.uvSlowTimer = 0; this.uvCooldown = 0; // v2.7 UV slow (The Shadow)
     this._losCache = new Map();
     // Precomputed static blocked grid: A* cellBlocked was O(colliders) per
     // neighbour check (main CPU spike). Doors checked separately (few).
@@ -162,6 +163,13 @@ export class MonsterAI {
     return false;
   }
 
+  applyUvSlow(duration = 2.4) { // host-validated; cooldown prevents permastun
+    if (this.def.id !== 'shadow' || this.uvCooldown > 0 || this.uvSlowTimer > 0) return false;
+    this.uvSlowTimer = duration; this.uvCooldown = 7;
+    this.events.push({ type: 'uvSlowed' });
+    return true;
+  }
+  get uvSlowed() { return this.uvSlowTimer > 0; }
   hearNoise(x, z, loudness = 1) {
     const dist = Math.hypot(x - this.pos.x, z - this.pos.z);
     const radius = 30 * loudness * this.difficulty.hearing * (this.def.id === 'stalker' ? 1.5 : 1);
@@ -219,6 +227,8 @@ export class MonsterAI {
     const senseTick = this.senseTimer <= 0;
     if (senseTick) { this.senseTimer = 0.1; this._losCache.clear(); }
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
+    this.uvSlowTimer = Math.max(0, this.uvSlowTimer - dt);
+    this.uvCooldown = Math.max(0, this.uvCooldown - dt);
     const alive = players.filter(p => !p.dead && !p.escaped && !p.spectator);
     // Observe hiding transitions: 10Hz sense tick, but a hide transition
     // is checked immediately so "seen hiding" never slips between ticks.
@@ -361,11 +371,11 @@ export class MonsterAI {
         const dist = Math.hypot(dx, dz);
         if (dist < 0.7) this.pathIdx++;
         else {
-          const step = Math.min(dist, speed * this.speedMul * dt);
+          const step = Math.min(dist, speed * this.speedMul * (this.uvSlowTimer > 0 ? 0.42 : 1) * dt); // UV slow
           this.pos.x += dx / dist * step;
           this.pos.z += dz / dist * step;
           this.yaw = Math.atan2(-dx, -dz);
-          this.speedFactor = speed / 5;
+          this.speedFactor = speed / 5 * (this.uvSlowTimer > 0 ? 0.42 : 1);
           const p = { x: this.pos.x, z: this.pos.z };
           this.world.collide(p, 0.45);
           this.pos.x = p.x; this.pos.z = p.z;
@@ -388,10 +398,10 @@ export class MonsterAI {
   }
 
   serialize() {
-    return { x: +this.pos.x.toFixed(2), z: +this.pos.z.toFixed(2), yaw: +this.yaw.toFixed(3), state: this.state, frozen: this.frozen, speed: +this.speedFactor.toFixed(2), detection: +this.detection.toFixed(2), silent: this.silent };
+    return { x: +this.pos.x.toFixed(2), z: +this.pos.z.toFixed(2), yaw: +this.yaw.toFixed(3), state: this.state, frozen: this.frozen, speed: +this.speedFactor.toFixed(2), detection: +this.detection.toFixed(2), silent: this.silent, uvSlowed: this.uvSlowTimer > 0 };
   }
   applyState(s) {
     this.pos.x = s.x; this.pos.z = s.z; this.yaw = s.yaw;
-    this.state = s.state; this.frozen = s.frozen; this.speedFactor = s.speed; this.detection = s.detection || 0; this.silent = !!s.silent;
+    this.state = s.state; this.frozen = s.frozen; this.speedFactor = s.speed; this.detection = s.detection || 0; this.silent = !!s.silent; this.uvSlowTimer = s.uvSlowed ? Math.max(this.uvSlowTimer, 0.4) : 0;
   }
 }
