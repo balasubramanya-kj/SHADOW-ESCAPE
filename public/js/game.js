@@ -1,7 +1,7 @@
 // SHADOW ESCAPE core gameplay: FPS controller, objectives, interactions,
 // host-authoritative monster/objectives, remote avatars, touch controls.
 import * as THREE from 'three';
-import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById, survivorById, torchById, EMOTES } from './data.js';
+import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById, survivorById, torchById, EMOTES, seasonalEvent } from './data.js';
 import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB } from './world.js';
 import { MonsterAI } from './monster.js';
 import { audio } from './audio.js';
@@ -75,6 +75,31 @@ export class Game {
     this.weatherTimer = 40 + Math.random() * 40;
     this.blackoutTimer = 55 + Math.random() * 70;
     this.emoteIdx = 0; this.myEmote = -1; this.myEmoteAt = -99;
+    this.replay = { map: this.map.id, mode: this.modeId, monster: this.monsterId, startedAt: Date.now(), frames: [], events: [] };
+    this.replayTimer = 0; this.lastSentState = null; this.hostStateTimer = 0;
+    this.seasonal = seasonalEvent() || (this.modeId === 'training' && this.seasonalPreview ? seasonalEvent(new Date(new Date().getFullYear(), 9, 15)) : null);
+    if (this.seasonal) {
+      this.toast(this.seasonal.name + ' — ' + this.seasonal.desc, 5200);
+      const col = this.seasonal.id === 'halloween' ? 0xe07b1c : this.seasonal.id === 'winter' ? 0xeaf6ff : 0x9a5ae2;
+      for (let i = 0; i < 10; i++) {
+        const deco = new THREE.Mesh(new THREE.SphereGeometry(0.32, 12, 10),
+          new THREE.MeshStandardMaterial({ color: col, emissive: col, emissiveIntensity: 0.35, roughness: .7 }));
+        const a = i / 10 * Math.PI * 2;
+        deco.position.set(Math.sin(a) * 9, 0.32, Math.cos(a) * 9);
+        this.scene.add(deco);
+      }
+    }
+    if (this.modeId === 'training') {
+      const steps = [
+        '🎓 Training 1/6: Move with WASD / joystick. Shift = run, C = crouch.',
+        '🎓 2/6: F = flashlight. Watch battery — R swaps a spare.',
+        '🎓 3/6: E = interact: keys, doors, cabinets, lockers (hide!).',
+        '🎓 4/6: Noise attracts the monster. Crouch = quiet. G throws a bottle.',
+        '🎓 5/6: Collect keys, solve the terminal puzzle, escape. You cannot die here.',
+        '🎓 6/6: P = ping, Z = radio, N = emote. Good luck, survivor!',
+      ];
+      steps.forEach((msg, i) => setTimeout(() => { if (!this.destroyed) this.toast(msg, 5200); }, 1500 + i * 6000));
+    }
     if (this.isSpectator) this.toast('👁️ Spectator mode: WASD fly, Tab follow player, P ping, Z radio. You cannot interact.');
 
     // Flashlight
@@ -930,11 +955,15 @@ export class Game {
   sendPlayerState() {
     if (!this.net) return;
     const p = this.player;
+    const sig = [p.x.toFixed(1), p.z.toFixed(1), p.yaw.toFixed(2), p.health | 0, p.flashlight, p.hidden, p.downed, p.infected].join('|');
+    const nowMs = performance.now();
+    if (sig === this.lastSentSig && nowMs - (this.lastSentAt || 0) < 500) return;
+    this.lastSentSig = sig; this.lastSentAt = nowMs;
     this.net.emit('playerState', {
       x: +p.x.toFixed(2), y: +p.y.toFixed(2), z: +p.z.toFixed(2), yaw: +p.yaw.toFixed(3),
       crouch: p.crouch, hidden: p.hidden, downed: p.downed, escaped: p.escaped, dead: p.dead,
       flashlight: p.flashlight, moving: p.moving, running: p.running, health: Math.round(p.health),
-      noise: +p.noise.toFixed(2), hideSpotId: p.hideSpotId, sanity: Math.round(p.sanity), injury: Math.round(p.injury),
+      noise: +p.noise.toFixed(2), hideSpotId: p.hideSpotId, sanity: Math.round(p.sanity), injury: Math.round(p.injury), infected: p.infected, look: this.look,
     });
   }
   broadcastHostState() {
@@ -1092,7 +1121,7 @@ export class Game {
     audio.setTension(0);
     audio.sting(this.isMonster ? reason !== 'escaped' : this.stats.escaped);
     this.unlockPointer();
-    this.callbacks.onEnd?.({ reason, xp, stats: { ...this.stats }, escaped: this.stats.escaped, isMonster: this.isMonster });
+    this.callbacks.onEnd?.({ reason, xp, stats: { ...this.stats }, escaped: this.stats.escaped, isMonster: this.isMonster, replay: this.replay });
   }
 
   objectiveText() {
@@ -1430,6 +1459,29 @@ export class Game {
       } else this.net?.emit('action', { type: 'task', missionId: '__power' });
     }
 
+    // replay-lite recording (2 frames/sec, capped)
+    this.replayTimer -= dt;
+    if (this.replayTimer <= 0 && this.replay.frames.length < 2400) {
+      this.replayTimer = 0.5;
+      this.replay.frames.push({
+        t: +this.elapsed.toFixed(1),
+        me: [+p.x.toFixed(1), +p.z.toFixed(1)],
+        mon: this.monster ? [+this.monster.x.toFixed(1), +this.monster.z.toFixed(1)] : null,
+        others: [...this.remotes.values()].map(r => [+r.x.toFixed(1), +r.z.toFixed(1), r.role === 'monster' ? 1 : 0]),
+        hp: Math.round(p.health), keys: this.objectives.keys,
+      });
+    }
+    // LOD: hide small props far away on low quality
+    if (this.quality.lod) {
+      this.lodTimer = (this.lodTimer || 0) - dt;
+      if (this.lodTimer <= 0) {
+        this.lodTimer = 0.6;
+        for (const it of this.world.itemMeshes) {
+          if (!it.taken) it.mesh.visible = Math.hypot(it.x - p.x, it.z - p.z) < this.quality.lod;
+        }
+        for (const fp of this.world.fogPlanes) fp.visible = Math.hypot(fp.position.x - p.x, fp.position.z - p.z) < this.quality.lod * 1.6;
+      }
+    }
     for (let i = this.pings.length - 1; i >= 0; i--) {
       const pg = this.pings[i];
       pg.mesh.rotation.y += dt * 2;

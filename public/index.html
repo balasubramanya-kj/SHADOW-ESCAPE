@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.4 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.5 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.4.0">
+<link rel="stylesheet" href="css/style.css?v=2.5.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -41,11 +41,14 @@
       <button class="mbtn" id="btn-inventory">🎒&nbsp; INVENTORY</button>
       <button class="mbtn" id="btn-leaderboard">🏆&nbsp; LEADERBOARD</button>
       <button class="mbtn" id="btn-friends">⭐&nbsp; FRIENDS</button>
+      <button class="mbtn" id="btn-missions">🎯&nbsp; MISSIONS</button>
+      <button class="mbtn" id="btn-replay">🎬&nbsp; LAST REPLAY</button>
+      <div id="seasonal-banner" class="hint"></div>
       <button class="mbtn" id="btn-settings">⚙️&nbsp; SETTINGS</button>
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.4.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.5.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -185,13 +188,41 @@
   </div>
 </section>
 
+<!-- ============ MISSIONS ============ -->
+<section id="screen-missions" class="screen">
+  <div class="panel wide">
+    <h2>🎯 Missions</h2>
+    <p class="hint">Daily missions reset at midnight UTC, weekly on Sunday. Rewards are XP only — no pay-to-win.</p>
+    <h3>📅 Daily</h3><div id="daily-missions" class="player-list"></div>
+    <h3>🗓️ Weekly</h3><div id="weekly-missions" class="player-list"></div>
+    <h3>📊 Your Statistics</h3><div id="stats-page" class="player-list"></div>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
+<!-- ============ REPLAY ============ -->
+<section id="screen-replay" class="screen">
+  <div class="panel wide">
+    <h2>🎬 Match Replay</h2>
+    <p class="hint" id="replay-meta">Replay-lite: top-down ghost markers from your last match timeline (recorded on this device).</p>
+    <canvas id="replay-canvas" width="640" height="420" style="width:100%;max-width:640px;background:#0a0e14;border:1px solid #2a3444;border-radius:12px"></canvas>
+    <div class="join-row">
+      <button class="mbtn small" id="btn-replay-play">▶ Play</button>
+      <input type="range" id="replay-scrub" min="0" max="100" value="0" style="flex:1">
+      <span id="replay-time" class="hint">0s</span>
+    </div>
+    <button class="mbtn" data-back>← Back</button>
+  </div>
+</section>
+
 <!-- ============ SETTINGS ============ -->
 <section id="screen-settings" class="screen">
   <div class="panel">
     <h2>Settings</h2>
     <label class="set-row">Graphics quality
       <select id="set-quality">
-        <option value="low">Low (fastest)</option>
+        <option value="auto">Auto (recommended)</option>
+        <option value="low">Low (fastest / low-end)</option>
         <option value="medium">Medium</option>
         <option value="high">High (shadows)</option>
         <option value="ultra">Ultra</option>
@@ -313,6 +344,6 @@
 <div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
 <div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
 
-<script type="module" src="js/main.js?v=2.4.0"></script>
+<script type="module" src="js/main.js?v=2.5.0"></script>
 </body>
 </html>

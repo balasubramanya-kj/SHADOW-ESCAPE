@@ -1,4 +1,4 @@
-// SHADOW ESCAPE V2.4 server — Express static + Socket.IO multiplayer.
+// SHADOW ESCAPE V2.5 server — Express static + Socket.IO multiplayer.
 // Host-authoritative gameplay: the room host runs monster AI + objectives and
 // broadcasts state; the server validates room rules and relays transforms.
 import express from 'express';
@@ -11,7 +11,7 @@ import { persistence } from './persistence.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = process.env.PORT || 3000;
-export const VERSION = '2.4.0';
+export const VERSION = '2.5.0';
 
 const app = express();
 app.use(express.json({ limit: '64kb' }));

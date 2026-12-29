@@ -1,4 +1,4 @@
-# 👁️ SHADOW ESCAPE V2.4
+# 👁️ SHADOW ESCAPE V2.5
 
 A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
 1–6 players co-op (or one player as the monster) across 6 haunted maps (12 after Stage 2), hunted by
@@ -147,3 +147,15 @@ searchable cabinets with loot, pushable furniture. Customization: 5 survivors wi
 stat-lite traits, 12 outfits, hairstyles, backpacks, flashlight beam skins, 6 emotes
 (N / EMOTE, synced + animated), improved idle/walk/run/crouch/down/emote animations.
 All cosmetics unlock by level — no pay-to-win, no gambling.
+
+## 🆕 v2.5.0 — Progression + Performance + Security
+Date-seeded daily missions + weekly challenges with real stat tracking and XP rewards,
+expanded achievements, seasonal events (Halloween/Winter/Void Hearts by date, previewed
+in Training), statistics page, replay-lite viewer (top-down ghost markers + timeline scrub
+from your last match, stored on device), guided Training tutorials. Performance: LOD for
+props/fog, delta network sync (unchanged state skipped), Auto graphics preset with device
+detection + low-end mode, dynamic resolution + FPS meter kept. Security: server anti-teleport
+movement checks, action rate limits, score caps, room-password + spectator enforcement,
+profanity filter, report/block/mute. Honest architecture note: simulation remains
+host-authoritative with server validation; full server-authoritative monster simulation
+is a future rewrite. Leaderboard scope: this device + live server session (Mongo-ready).

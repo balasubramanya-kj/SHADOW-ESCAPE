@@ -1,6 +1,6 @@
 // SHADOW ESCAPE V2.0 — UI, menus, lobby, progression screens, puzzle modals.
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, modeById, personalityOf, mapById, monsterById } from './data.js';
-import { loadProfile, saveProfile, loadSettings, saveSettings, levelProgress, applyMatchResult, isOutfitUnlocked } from './progression.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, seasonalEvent, modeById, personalityOf, mapById, monsterById } from './data.js';
+import { loadProfile, saveProfile, loadSettings, saveSettings, levelProgress, applyMatchResult, isOutfitUnlocked, missionProgress, applyMatchToMissions } from './progression.js';
 import { Net, VoiceChat } from './network.js';
 import { Game } from './game.js';
 import { audio } from './audio.js';
@@ -189,6 +189,78 @@ function noteRecentPlayers(players) {
   saveProfile(profile);
 }
 
+function autoQuality() {
+  const mem = navigator.deviceMemory || 4;
+  const cores = navigator.hardwareConcurrency || 4;
+  const mobile = /Android|iPhone|iPad/i.test(navigator.userAgent);
+  if (mem <= 2 || cores <= 2) return 'low';
+  if (mobile && mem <= 4) return 'medium';
+  return mobile ? 'medium' : 'high';
+}
+function renderMissions() {
+  const { daily, weekly } = missionProgress(profile);
+  const row = m => `<div class="player-row"><span>${m.claimed ? '✅' : '🎯'}</span>
+    <span class="pname">${m.label}</span>
+    <span class="ptag">${Math.min(m.progress, m.goal)}/${m.goal} · +${m.xp} XP${m.claimed ? ' claimed' : ''}</span></div>`;
+  $('daily-missions').innerHTML = daily.map(row).join('');
+  $('weekly-missions').innerHTML = weekly.map(row).join('');
+  const ex = profile.statsExtra || {};
+  const wins = Object.entries(ex.winsByMode || {}).map(([k, v]) => modeById(k).name + ' ×' + v).join(', ') || 'none yet';
+  $('stats-page').innerHTML = [
+    ['Matches', profile.matches], ['Escapes', profile.escapes],
+    ['Escape rate', profile.matches ? Math.round(profile.escapes / profile.matches * 100) + '%' : '—'],
+    ['Keys collected', profile.keys], ['Revives', profile.revives],
+    ['Barricades', ex.barricades || 0], ['Bottles thrown', ex.bottles || 0],
+    ['Pings sent', ex.pings || 0], ['Emotes', ex.emotes || 0],
+    ['Daily missions done', ex.dailyDone || 0], ['Wins by mode', wins],
+    ['Friends', (profile.friends || []).length],
+  ].map(([k, v]) => `<div class="player-row"><span class="pname">${k}</span><b>${v}</b></div>`).join('');
+  saveProfile(profile);
+}
+// ---- Replay-lite viewer ----
+let replayData = null, replayIdx = 0, replayPlaying = false, replayTimer = null;
+function drawReplay() {
+  const cv = $('replay-canvas'); if (!cv) return;
+  const ctx = cv.getContext('2d');
+  ctx.fillStyle = '#0a0e14'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.strokeStyle = '#1d2736';
+  for (let x = 0; x < cv.width; x += 40) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, cv.height); ctx.stroke(); }
+  for (let y = 0; y < cv.height; y += 40) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(cv.width, y); ctx.stroke(); }
+  if (!replayData?.frames?.length) {
+    ctx.fillStyle = '#8fa3bf'; ctx.font = '16px sans-serif';
+    ctx.fillText('No replay yet — play a match first!', 30, 60); return;
+  }
+  const frames = replayData.frames;
+  const scale = 7, cx = cv.width / 2, cy = cv.height / 2;
+  // trail
+  ctx.strokeStyle = 'rgba(106,200,255,.45)'; ctx.beginPath();
+  frames.slice(0, replayIdx + 1).forEach((f, i) => {
+    const x = cx + f.me[0] * scale, y = cy + f.me[1] * scale;
+    i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+  });
+  ctx.stroke();
+  const f = frames[Math.min(replayIdx, frames.length - 1)];
+  const dot = (pos, color, r, label) => {
+    ctx.fillStyle = color; ctx.beginPath();
+    ctx.arc(cx + pos[0] * scale, cy + pos[1] * scale, r, 0, 7); ctx.fill();
+    ctx.font = '12px sans-serif'; ctx.fillText(label, cx + pos[0] * scale + 8, cy + pos[1] * scale - 6);
+  };
+  if (f.mon) dot(f.mon, '#e23b4e', 9, '👹 Monster');
+  (f.others || []).forEach(o => dot(o, o[2] ? '#e23b4e' : '#ffd34d', 6, o[2] ? '👹' : '🧍'));
+  dot(f.me, '#6ac8ff', 8, 'You');
+  ctx.fillStyle = '#cfe8d8'; ctx.font = '14px sans-serif';
+  ctx.fillText(`t=${f.t}s  HP=${f.hp}  Keys=${f.keys}`, 14, 24);
+  $('replay-time').textContent = f.t + 's / ' + frames[frames.length - 1].t + 's';
+  $('replay-scrub').value = Math.round(replayIdx / Math.max(1, frames.length - 1) * 100);
+}
+function openReplay() {
+  try { replayData = JSON.parse(localStorage.getItem('shadowEscape.replay') || 'null'); } catch { replayData = null; }
+  replayIdx = 0;
+  if (replayData) $('replay-meta').textContent =
+    `Replay-lite (top-down ghost markers): ${modeById(replayData.mode).name} · ${mapById(replayData.map).name} · ${new Date(replayData.startedAt).toLocaleString()}`;
+  show('screen-replay'); drawReplay();
+}
+
 // ---------- Networking / lobby ----------
 async function ensureNet() {
   if (!net) {
@@ -347,7 +419,7 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
         container: $('game-container'),
         map: mapById(mapId), monsterDef: monsterById(monsterId), seed, difficultyId, modeId, look: profile.look,
         unlockedEmotes: EMOTES.filter(e => levelProgress(profile).level >= e.unlockLevel).map(e => e.id),
-        settings, outfit: profile.outfit,
+        settings: { ...settings, quality: settings.quality === 'auto' ? autoQuality() : settings.quality }, outfit: profile.outfit,
         isHost: multiplayer ? room?.hostId === myId : true,
         myId: multiplayer ? myId : 'solo',
         players, net: multiplayer ? net : null,
@@ -430,6 +502,17 @@ function updateHUD(h) {
 }
 function onMatchEnd(result) {
   const map = mapById(lastMatch.mapId), monster = monsterById(lastMatch.monsterId);
+  profile.statsExtra = profile.statsExtra || { barricades:0, bottles:0, pings:0, emotes:0, heals:0, winsByMode:{}, dailyDone:0 };
+  profile.statsExtra.barricades += result.stats.barricades || 0;
+  profile.statsExtra.bottles += result.stats.bottles || 0;
+  profile.statsExtra.pings += result.stats.pings || 0;
+  profile.statsExtra.emotes += result.stats.emotes || 0;
+  profile.statsExtra.heals += result.stats.bandages || 0;
+  if (result.escaped) profile.statsExtra.winsByMode[lastMatch.modeId] = (profile.statsExtra.winsByMode[lastMatch.modeId] || 0) + 1;
+  if (result.replay) { try { localStorage.setItem('shadowEscape.replay', JSON.stringify(result.replay)); } catch {} }
+  const missionRes = applyMatchToMissions(profile, result.stats, result.escaped);
+  result.xp += missionRes.bonusXp;
+  if (missionRes.completed.length) setTimeout(() => toast('🎯 Mission complete: ' + missionRes.completed.join(', '), 6000), 1200);
   const applied = applyMatchResult(profile, {
     xp: result.xp, escaped: result.escaped, mapId: lastMatch.mapId,
     keys: result.stats.keys, revives: result.stats.revives, mode: lastMatch.modeId, monster: lastMatch.monsterId,
@@ -555,6 +638,26 @@ function init() {
   $('btn-characters').onclick = () => { renderCharacters(); show('screen-characters'); };
   $('btn-inventory').onclick = () => { renderInventory(); show('screen-inventory'); };
   $('btn-leaderboard').onclick = () => { renderLeaderboard(); show('screen-leaderboard'); };
+  $('btn-missions').onclick = () => { renderMissions(); show('screen-missions'); };
+  $('btn-replay').onclick = openReplay;
+  $('replay-scrub').oninput = e => {
+    if (!replayData?.frames?.length) return;
+    replayIdx = Math.round(e.target.value / 100 * (replayData.frames.length - 1));
+    drawReplay();
+  };
+  $('btn-replay-play').onclick = () => {
+    replayPlaying = !replayPlaying;
+    $('btn-replay-play').textContent = replayPlaying ? '⏸ Pause' : '▶ Play';
+    clearInterval(replayTimer);
+    if (replayPlaying) replayTimer = setInterval(() => {
+      if (!replayData?.frames?.length || replayIdx >= replayData.frames.length - 1) {
+        replayPlaying = false; $('btn-replay-play').textContent = '▶ Play'; clearInterval(replayTimer); return;
+      }
+      replayIdx++; drawReplay();
+    }, 220);
+  };
+  const sev = seasonalEvent();
+  if (sev) $('seasonal-banner').textContent = sev.name + ' is active! ' + sev.desc;
   $('btn-friends').onclick = () => { playerName(); renderFriends(); show('screen-friends'); };
   $('btn-add-friend').onclick = () => { addFriend($('friend-name').value); $('friend-name').value = ''; };
   $('btn-join-spectator').onclick = () => {

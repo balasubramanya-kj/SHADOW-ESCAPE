@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.4 — shared game data (original content only).
-export const VERSION = '2.4.0';
+// SHADOW ESCAPE V2.5 — shared game data (original content only).
+export const VERSION = '2.5.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,
@@ -133,6 +133,13 @@ export const EMOTES = [
 export const survivorById = id => SURVIVORS.find(x=>x.id===id) || SURVIVORS[0];
 export const torchById = id => TORCH_SKINS.find(x=>x.id===id) || TORCH_SKINS[0];
 export const WEATHERS = ['clear','rain','storm','fog','snow'];
+export function seasonalEvent(date = new Date()) {
+  const m = date.getMonth() + 1, d = date.getDate();
+  if (m === 10) return { id:'halloween', name:'🎃 Halloween Haunt', desc:'Pumpkins glow in the dark. Monster eyes burn orange.', eye:0xff7b1c };
+  if (m === 12 || m === 1) return { id:'winter', name:'❄️ Winter Dread', desc:'Snow drifts and icy blue eyes.', eye:0x9fdcff };
+  if (m === 2 && d <= 14) return { id:'voidvalentine', name:'💜 Void Hearts', desc:'Purple lights in the dark.', eye:0xc49aff };
+  return null;
+}
 
 export const ACHIEVEMENTS = [
   { id: 'first_escape', name: 'First Escape', desc: 'Escape any map.', check: p => p.escapes >= 1 },
@@ -144,11 +151,17 @@ export const ACHIEVEMENTS = [
   { id: 'level_5', name: 'Seasoned', desc: 'Reach level 5.', check: p => p.level >= 5 },
   { id: 'level_10', name: 'Legend of the Dark', desc: 'Reach level 10.', check: p => p.level >= 10 },
   { id: 'matches_20', name: 'No Rest', desc: 'Play 20 matches.', check: p => p.matches >= 20 },
+  { id: 'barricader', name: 'Barricader', desc: 'Barricade 10 doors total.', check: p => (p.statsExtra?.barricades || 0) >= 10 },
+  { id: 'distractor', name: 'Distractor', desc: 'Throw 15 noise bottles total.', check: p => (p.statsExtra?.bottles || 0) >= 15 },
+  { id: 'teamplayer', name: 'Team Player', desc: 'Send 25 pings.', check: p => (p.statsExtra?.pings || 0) >= 25 },
+  { id: 'medic', name: 'Field Medic', desc: 'Revive + heal 10 times.', check: p => p.revives + (p.statsExtra?.heals || 0) >= 10 },
+  { id: 'mode_master', name: 'Mode Master', desc: 'Win in 5 different modes.', check: p => Object.keys(p.statsExtra?.winsByMode || {}).length >= 5 },
+  { id: 'daily_devotee', name: 'Daily Devotee', desc: 'Complete 7 daily missions.', check: p => (p.statsExtra?.dailyDone || 0) >= 7 },
 ];
 
 export const QUALITY = {
   low:    { label: 'Low',    pixelRatio: 0.75, shadows: false, particles: 200,  fog: true, lod: 26 },
-  medium: { label: 'Medium', pixelRatio: 1.0,  shadows: false, particles: 600,  fog: true },
+  medium: { label: 'Medium', pixelRatio: 1.0,  shadows: false, particles: 600,  fog: true, lod: 40 },
   high:   { label: 'High',   pixelRatio: 1.5,  shadows: true,  particles: 1200, fog: true },
   ultra:  { label: 'Ultra',  pixelRatio: 2.0,  shadows: true,  particles: 2400, fog: true },
 };

@@ -31,6 +31,71 @@ export function levelProgress(p) {
 }
 
 // Apply match results; returns {gained, newLevel, newAchievements, newOutfits}
+// ---- Daily / weekly missions (date-seeded, real tracking) ----
+const MISSION_POOL = [
+  { id:'escape1', label:'Escape 1 time', stat:'escapes', goal:1, xp:120 },
+  { id:'keys5', label:'Collect 5 keys/fuses', stat:'keys', goal:5, xp:100 },
+  { id:'hide3', label:'Hide 3 times', stat:'hides', goal:3, xp:80 },
+  { id:'barricade2', label:'Barricade 2 doors', stat:'barricades', goal:2, xp:90 },
+  { id:'bottle3', label:'Throw 3 noise bottles', stat:'bottles', goal:3, xp:90 },
+  { id:'ping5', label:'Send 5 pings', stat:'pings', goal:5, xp:70 },
+  { id:'revive1', label:'Revive a teammate', stat:'revives', goal:1, xp:150 },
+  { id:'emote3', label:'Use 3 emotes', stat:'emotes', goal:3, xp:60 },
+  { id:'heal2', label:'Use 2 bandages/medkits', stat:'heals', goal:2, xp:80 },
+  { id:'play2', label:'Play 2 matches', stat:'matches', goal:2, xp:100 },
+];
+function seedPick(seedStr, n, scale = 1) {
+  let h = 2166136261;
+  for (const c of seedStr) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+  const pool = [...MISSION_POOL]; const out = [];
+  while (out.length < n && pool.length) {
+    h = Math.imul(h ^ (h >>> 13), 16777619);
+    const idx = Math.abs(h) % pool.length;
+    const m = pool.splice(idx, 1)[0];
+    out.push({ ...m, goal: m.goal * scale, xp: m.xp * scale });
+  }
+  return out;
+}
+export function currentMissions(date = new Date()) {
+  const day = date.toISOString().slice(0, 10);
+  const weekStart = new Date(date); weekStart.setDate(date.getDate() - date.getDay());
+  const week = weekStart.toISOString().slice(0, 10);
+  return {
+    dailyKey: 'daily:' + day, weeklyKey: 'weekly:' + week,
+    daily: seedPick('d' + day, 3), weekly: seedPick('w' + week, 3, 4),
+  };
+}
+export function missionProgress(p) {
+  const { dailyKey, weeklyKey, daily, weekly } = currentMissions();
+  p.missions = p.missions || {};
+  for (const [key, defs] of [[dailyKey, daily], [weeklyKey, weekly]]) {
+    if (!p.missions[key]) p.missions[key] = Object.fromEntries(defs.map(d => [d.id, { progress: 0, claimed: false }]));
+  }
+  const render = (defs, key) => defs.map(d => ({ ...d, ...(p.missions[key][d.id] || { progress: 0, claimed: false }) }));
+  return { dailyKey, weeklyKey, daily: render(daily, dailyKey), weekly: render(weekly, weeklyKey) };
+}
+export function applyMatchToMissions(p, stats, escaped) {
+  const { dailyKey, weeklyKey, daily, weekly } = missionProgress(p);
+  const vals = {
+    escapes: escaped ? 1 : 0, keys: stats.keys || 0, hides: stats.hides || 0,
+    barricades: stats.barricades || 0, bottles: stats.bottles || 0, pings: stats.pings || 0,
+    revives: stats.revives || 0, emotes: stats.emotes || 0,
+    heals: (stats.bandages || 0) + (stats.medkitsUsed || 0), matches: 1,
+  };
+  let bonusXp = 0; const completed = [];
+  for (const [key, defs] of [[dailyKey, daily], [weeklyKey, weekly]]) {
+    for (const d of defs) {
+      const rec = p.missions[key][d.id];
+      if (!rec || rec.claimed) continue;
+      rec.progress += vals[d.stat] || 0;
+      if (rec.progress >= d.goal) {
+        rec.claimed = true; bonusXp += d.xp; completed.push(d.label + ' (+' + d.xp + ' XP)');
+        if (key.startsWith('daily')) p.statsExtra = { ...(p.statsExtra || {}), dailyDone: (p.statsExtra?.dailyDone || 0) + 1 };
+      }
+    }
+  }
+  return { bonusXp, completed };
+}
 export function applyMatchResult(p, { xp, escaped, mapId, keys, revives, mode = 'classic', monster = '' }) {
   p.history = p.history || [];
   p.history.unshift({ mode, map: mapId, monster, escaped: !!escaped, xp, at: Date.now() });
