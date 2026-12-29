@@ -213,3 +213,17 @@ input:focus, select:focus { border-color: var(--accent); }
 
 #hud-missions { font-size: 12px; font-weight: 700; color: #cfe8d8; text-shadow: 0 1px 4px #000; display: grid; gap: 2px; }
 #chat-input { text-transform: none; letter-spacing: normal; text-align: left; font-weight: 400; }
+
+/* v2.6 HD overlay + error banner + loader (GPU-cheap, no backdrop blur) */
+#hd-grain { position:absolute; inset:-40px; pointer-events:none; z-index:4; opacity:.16;
+  background-image:repeating-conic-gradient(rgba(255,255,255,.06) 0 .0001turn, transparent .0002turn .0004turn);
+  background-size:180px 180px; mix-blend-mode:overlay; }
+body.hd-on #hd-grain { animation:grainShift .45s steps(3) infinite; }
+@keyframes grainShift { 0%{transform:translate(0,0)} 33%{transform:translate(-14px,9px)} 66%{transform:translate(11px,-13px)} 100%{transform:translate(0,0)} }
+body.hd-on #vignette { background:radial-gradient(ellipse at center, transparent 52%, rgba(0,0,0,.38) 82%, rgba(2,0,8,.78) 100%); }
+#error-banner { position:absolute; top:10px; left:50%; transform:translateX(-50%); z-index:60; max-width:92vw;
+  background:rgba(90,10,18,.92); color:#ffd9de; border:1px solid #e23b4e; border-radius:10px;
+  padding:8px 14px; font-size:13px; text-align:center; pointer-events:none; }
+#loader-bar-wrap { width:min(320px,80vw); height:8px; margin:14px auto 0; background:rgba(255,255,255,.12); border-radius:99px; overflow:hidden; }
+#loader-bar { display:block; height:100%; width:30%; background:linear-gradient(90deg,#e23b4e,#ffd34d); border-radius:99px; transition:width .3s; }
+#hud-fps { text-shadow:0 1px 4px #000; }

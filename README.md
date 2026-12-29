@@ -1,4 +1,4 @@
-# 👁️ SHADOW ESCAPE V2.5
+# 👁️ SHADOW ESCAPE V2.6
 
 A complete, playable **3D multiplayer survival horror** game for browser (PC + mobile).
 1–6 players co-op (or one player as the monster) across 6 haunted maps (12 after Stage 2), hunted by
@@ -159,3 +159,21 @@ movement checks, action rate limits, score caps, room-password + spectator enfor
 profanity filter, report/block/mute. Honest architecture note: simulation remains
 host-authoritative with server validation; full server-authoritative monster simulation
 is a future rewrite. Leaderboard scope: this device + live server session (Mongo-ready).
+
+## 🆕 v2.6.0 — Smooth + HD fix release
+Lag root causes fixed: ~22 per-item PointLights replaced with additive glow
+sprites (real point lights capped by quality: Low 2 / Medium 3 / High 5 /
+Ultra 6), monster AI sensing throttled to 10Hz with cached line-of-sight,
+precomputed A* blocked-grid + straight-line steering when LOS is clear,
+host-state broadcast capped ~8Hz (was per-frame in some modes), particles
+updated every 2nd frame, distance culling for props on all qualities,
+shared geometries/materials, throttled HUD/interact scans.
+Dynamic resolution 50–100% against an FPS target (30/60/120) + resolution
+slider; Auto quality default. HD effects (toggle in Settings, auto-scales
+with FPS — grain/dust drop before resolution): 512/1024 procedural textures
+with bump + anisotropy on High/Ultra, ACES tone mapping, volumetric
+flashlight cone + beam dust, fake-bloom glow sprites, film grain + vignette,
+wet floor sheen, HD moon/stars, monster eye glow + rim light.
+Errors: global error catcher shows an on-screen error code (screenshot it),
+frame errors recover instead of freezing, corrupt localStorage is sanitized,
+CDN load watchdog with retry, loader progress bar.

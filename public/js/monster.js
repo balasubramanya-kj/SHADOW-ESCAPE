@@ -12,7 +12,7 @@ export class MonsterAI {
     this.speedMul = this.difficulty.speed * v() * (0.9 + this.personality.aggression * 0.2);
     this.senseMul = this.difficulty.sense * v();
     this.memory = { hideSpots: new Map(), routes: [], lastKnown: new Map() };
-    this.prevVisible = new Map(); this.searchQueue = []; this.searchTimer = 0;
+    this.prevVisible = new Map(); this.prevHidden = new Map(); this.searchQueue = []; this.searchTimer = 0;
     this.ambushTimer = 26 + Math.random() * 30; this.ambushPoint = null; this.silent = false;
     this.heardNoise = null; this.checkingHide = null; this.blind = !!opts.blind; // Silent Escape
     this.frozenByLook = true;
@@ -24,11 +24,34 @@ export class MonsterAI {
     this.attackCooldown = 0; this.abilityTimer = 6; this.frozen = false;
     this.speedFactor = 0; this.detection = 0; // 0..1 highest current detection
     this.events = []; // {type:'fakeSound'|'teleport'|'vent'|'spotted', ...}
+    this.senseTimer = 0; this._cachedBest = null; this._cachedDet = 0;
+    this._losCache = new Map();
+    // Precomputed static blocked grid: A* cellBlocked was O(colliders) per
+    // neighbour check (main CPU spike). Doors checked separately (few).
+    this._cols = Math.floor(W); this._rows = Math.floor(D);
+    this._grid = new Uint8Array(this._cols * this._rows);
+    for (let cz = 0; cz < this._rows; cz++) for (let cx = 0; cx < this._cols; cx++) {
+      const x = -W / 2 + cx + 0.5, z = -D / 2 + cz + 0.5;
+      for (const c of world.colliders) {
+        if (c.door) continue;
+        if (x > c.minX - 0.5 && x < c.maxX + 0.5 && z > c.minZ - 0.5 && z < c.maxZ + 0.5) { this._grid[cz * this._cols + cx] = 1; break; }
+      }
+    }
+  }
+  los(ax, az, bx, bz) { // LOS cached per 0.1s sense tick, keyed by rounded cells
+    const k = (ax|0)+','+(az|0)+'>'+(bx|0)+','+(bz|0);
+    let v = this._losCache.get(k);
+    if (v === undefined) { v = !this.world.losBlocked(ax, az, bx, bz); this._losCache.set(k, v); }
+    return v;
   }
 
   cellBlocked(x, z) {
+    const { W, D } = this.world.bounds;
+    const cx = Math.floor(x + W / 2), cz = Math.floor(z + D / 2);
+    if (cx >= 0 && cz >= 0 && cx < this._cols && cz < this._rows && this._grid[cz * this._cols + cx]) return true;
     for (const c of this.world.colliders) {
-      if (c.door && c.door.open > 0.55 && !(c.door.barricadeHp > 0)) continue;
+      if (!c.door) continue;
+      if (c.door.open > 0.55 && !(c.door.barricadeHp > 0)) continue;
       if (x > c.minX - 0.5 && x < c.maxX + 0.5 && z > c.minZ - 0.5 && z < c.maxZ + 0.5) return true;
     }
     return false;
@@ -85,7 +108,7 @@ export class MonsterAI {
   detectionOf(p) {
     if (p.dead || p.escaped || p.spectator) return 0;
     const dist = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
-    const los = !this.world.losBlocked(this.pos.x, this.pos.z, p.x, p.z);
+    const los = this.los(this.pos.x, this.pos.z, p.x, p.z);
     const def = this.def;
     if (p.hidden) {
       // Seen entering this hiding spot? It will check it (fair telegraph).
@@ -134,7 +157,7 @@ export class MonsterAI {
       // player look dir from yaw: forward = (-sin yaw, -cos yaw)
       const fx = -Math.sin(p.yaw), fz = -Math.cos(p.yaw);
       const dot = (fx * dx + fz * dz) / dist;
-      if (dot > 0.92 && !this.world.losBlocked(p.x, p.z, this.pos.x, this.pos.z)) return true;
+      if (dot > 0.92 && this.los(p.x, p.z, this.pos.x, this.pos.z)) return true;
     }
     return false;
   }
@@ -192,11 +215,17 @@ export class MonsterAI {
   // returns attack target player or null
   update(dt, players) {
     this.events = [];
+    this.senseTimer -= dt;
+    const senseTick = this.senseTimer <= 0;
+    if (senseTick) { this.senseTimer = 0.1; this._losCache.clear(); }
     this.attackCooldown = Math.max(0, this.attackCooldown - dt);
     const alive = players.filter(p => !p.dead && !p.escaped && !p.spectator);
-    // Observe hiding transitions: seen slipping into a locker/bed -> check it.
-    for (const p of alive) {
-      const los = !this.world.losBlocked(this.pos.x, this.pos.z, p.x, p.z);
+    // Observe hiding transitions: 10Hz sense tick, but a hide transition
+    // is checked immediately so "seen hiding" never slips between ticks.
+    const hideTransition = alive.some(p => p.hidden && !this.prevHidden.get(p.id));
+    for (const p of (senseTick || hideTransition) ? alive : []) {
+      this.prevHidden.set(p.id, !!p.hidden);
+      const los = this.los(this.pos.x, this.pos.z, p.x, p.z);
       const distP = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
       const visibleNow = !p.hidden && los && distP < 20 * this.senseMul && !this.blind;
       if (p.hidden && this.prevVisible.get(p.id) && p.hideSpotId) {
@@ -214,15 +243,24 @@ export class MonsterAI {
       this.prevVisible.set(p.id, visibleNow);
     }
     this.maybeAmbush(dt, alive);
-    let best = null, bestDet = 0;
-    for (const p of alive) {
-      const d = this.detectionOf(p);
-      if (d > bestDet) { bestDet = d; best = p; }
+    let best = this._cachedBest, bestDet = this._cachedDet;
+    if (senseTick) {
+      best = null; bestDet = 0;
+      for (const p of alive) {
+        const d = this.detectionOf(p);
+        if (d > bestDet) { bestDet = d; best = p; }
+      }
+      // refresh cached ref to current player object (positions move)
+      this._cachedBest = best; this._cachedDet = bestDet;
+    } else if (best) {
+      best = alive.find(p => p.id === best.id) || null;
+      if (!best) bestDet = 0;
     }
     this.detection = bestDet;
 
     // Watcher freezes when looked at (unless already touching someone)
-    this.frozen = this.def.id === 'watcher' && this.isLookedAt(alive) &&
+    if (senseTick) this._lookedAt = this.isLookedAt(alive);
+    this.frozen = this.def.id === 'watcher' && this._lookedAt &&
       !alive.some(p => Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 1.6);
 
     if (best && bestDet > 0.55) {
@@ -250,7 +288,7 @@ export class MonsterAI {
     this.abilityTimer -= dt;
     if (this.abilityTimer <= 0) {
       this.abilityTimer = (7 + Math.random() * 6) / (0.6 + this.personality.curiosity);
-      const seenByAnyone = this.isLookedAt(alive);
+      const seenByAnyone = this._lookedAt || false;
       if (this.def.id === 'phantom' && this.state !== 'chase') {
         this.events.push({ type: 'fakeSound' });
         if (!seenByAnyone && alive.length) {
@@ -308,9 +346,14 @@ export class MonsterAI {
     if (!this.frozen && goal) {
       this.repathTimer -= dt;
       if (this.repathTimer <= 0 || !this.path.length) {
-        this.path = this.findPath(goal.x, goal.z);
-        this.pathIdx = this.path.length > 1 ? 1 : 0;
-        this.repathTimer = this.state === 'chase' ? 0.6 : 1.4;
+        // Clear line to goal = steer straight, no A* needed (big CPU saver).
+        if (Math.hypot(goal.x - this.pos.x, goal.z - this.pos.z) < 16 && this.los(this.pos.x, this.pos.z, goal.x, goal.z)) {
+          this.path = [{ x: goal.x, z: goal.z }]; this.pathIdx = 0;
+        } else {
+          this.path = this.findPath(goal.x, goal.z);
+          this.pathIdx = this.path.length > 1 ? 1 : 0;
+        }
+        this.repathTimer = this.state === 'chase' ? 0.9 : 1.6;
       }
       const node = this.path[this.pathIdx];
       if (node) {

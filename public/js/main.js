@@ -6,6 +6,25 @@ import { Game } from './game.js';
 import { audio } from './audio.js';
 
 const $ = id => document.getElementById(id);
+window.__seBooted = true; clearTimeout(window.__seBootTimer);
+let _lastErrAt = 0;
+function showErrorBanner(code, msg) {
+  const b = $('error-banner'); if (!b) return;
+  b.textContent = '⚠️ Error ' + code + ' — game recovered. Screenshot this code if it repeats.';
+  b.classList.remove('hidden');
+  clearTimeout(showErrorBanner._t);
+  showErrorBanner._t = setTimeout(() => b.classList.add('hidden'), 7000);
+  console.error('[SHADOW ESCAPE ' + code + ']', msg);
+}
+window.addEventListener('error', e => {
+  const now = Date.now(); if (now - _lastErrAt < 4000) return; _lastErrAt = now;
+  const code = 'SE-' + Math.abs([...String(e.message || 'err')].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7) % 9000 + 1000);
+  showErrorBanner(code, e.message);
+});
+window.addEventListener('unhandledrejection', e => {
+  const now = Date.now(); if (now - _lastErrAt < 4000) return; _lastErrAt = now;
+  showErrorBanner('SE-5001', String(e.reason?.message || e.reason || 'async error'));
+});
 const profile = loadProfile();
 const settings = loadSettings();
 let selectedMap = 'hospital', selectedMonster = 'shadow', selectedDifficulty = 'normal', selectedMode = 'classic';
@@ -409,7 +428,9 @@ function destroyGame() {
 function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = 'classic', players, initialHostState = null, initialPlayerStates = null, multiplayer = true }) {
   destroyGame();
   $('loader').classList.remove('hidden');
+  $('btn-loader-retry')?.classList.add('hidden');
   $('loader-text').textContent = 'Entering ' + mapById(mapId).name + '…';
+  const bar = $('loader-bar'); if (bar) bar.style.width = '35%';
   show('screen-game');
   lastMatch = { seed, mapId, monsterId, difficultyId, modeId, players, multiplayer };
   // let loader paint before heavy world build
@@ -442,9 +463,13 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
           onRadio: openRadio,
           onChat: m => onChat(m),
           onEnd: onMatchEnd,
+          onError: (code, msg) => showErrorBanner(code, msg),
+          onFatal: code => { showErrorBanner(code, 'repeated frame errors'); toast('⚠️ Recovered to menu (error ' + code + '). Your progress is saved.', 6000); destroyGame(); show('screen-menu'); },
         },
       });
+      if (bar) bar.style.width = '85%';
       game.start();
+      if (bar) bar.style.width = '100%';
       $('hud').classList.remove('hidden');
       $('loader').classList.add('hidden');
       try { screen.orientation?.lock?.('landscape').catch(() => {}); } catch {}
@@ -452,9 +477,10 @@ function startGame({ seed, mapId, monsterId, difficultyId = 'normal', modeId = '
       if (!('ontouchstart' in window)) toast('Click the game to capture your mouse. WASD + mouse, E to interact.', 4200);
     } catch (e) {
       console.error(e);
-      $('loader').classList.add('hidden');
-      toast('⚠️ Failed to start: ' + e.message);
-      show('screen-menu');
+      $('loader-text').textContent = '⚠️ Failed to start: ' + e.message;
+      const rb = $('btn-loader-retry');
+      if (rb) { rb.classList.remove('hidden'); rb.onclick = () => { $('loader').classList.add('hidden'); show('screen-menu'); }; }
+      showErrorBanner('SE-6001', e.message);
     }
   }, 60);
 }
@@ -490,12 +516,14 @@ function updateHUD(h) {
   $('hud-injury').textContent = h.injury > 5 ? '🩹' + h.injury + '%' : '';
   if (h.inv) $('hud-inventory').textContent = h.isMonster ? '' :
     `🎒 ${h.invUsed}/${h.invSlots}  🔋${h.inv.battery} 🩹${h.inv.bandage} 🧰${h.inv.medkit} 🍾${h.inv.bottle} 🪵${h.inv.plank}` + (h.torchMalfunction ? '  🔦⚠️ SHAKE!' : '');
-  $('hud-fps').textContent = settings.fpsMeter ? h.fps + ' FPS' : '';
+  const fpsTxt = settings.fpsMeter ? h.fps + ' FPS' : '';
+  if (updateHUD._fps !== fpsTxt) { updateHUD._fps = fpsTxt; $('hud-fps').textContent = fpsTxt; }
   const danger = $('hud-danger');
   danger.style.opacity = h.danger > 0.45 ? Math.min(1, h.danger) : 0;
   danger.textContent = h.chase ? '‼️' : '👁️';
-  $('hud-missions').innerHTML = (h.teamMissions || []).map(m =>
+  const missionsHtml = (h.teamMissions || []).map(m =>
     `<div>${m.progress >= m.goal ? '✅' : '⭐'} ${escapeHtml(m.label)} ${Math.min(m.progress, m.goal)}/${m.goal}</div>`).join('');
+  if (updateHUD._missions !== missionsHtml) { updateHUD._missions = missionsHtml; $('hud-missions').innerHTML = missionsHtml; }
   const rw = $('revive-wrap');
   rw.classList.toggle('hidden', !(h.reviveProgress > 0));
   $('revive-fill').style.width = (h.reviveProgress * 100) + '%';
@@ -758,11 +786,18 @@ function init() {
   $('set-sensitivity').value = settings.sensitivity;
   $('set-fps').checked = settings.fpsMeter;
   $('set-invert').checked = settings.invertY;
+  $('set-hd').checked = settings.hd !== false;
+  $('set-fpstarget').value = String(settings.fpsTarget || 60);
+  $('set-resolution').value = settings.resolution || 100;
+  $('res-label').textContent = (settings.resolution || 100) + '%';
   $('set-quality').onchange = e => { settings.quality = e.target.value; saveSettings(settings); toast('Graphics: ' + e.target.value + ' (applies next match)'); };
   $('set-volume').oninput = e => { settings.volume = Number(e.target.value); saveSettings(settings); audio.init(); audio.setVolume(settings.volume); audio.beep(true); };
   $('set-sensitivity').oninput = e => { settings.sensitivity = Number(e.target.value); saveSettings(settings); };
   $('set-fps').onchange = e => { settings.fpsMeter = e.target.checked; saveSettings(settings); };
   $('set-invert').onchange = e => { settings.invertY = e.target.checked; saveSettings(settings); };
+  $('set-hd').onchange = e => { settings.hd = e.target.checked; saveSettings(settings); toast('HD effects ' + (settings.hd ? 'ON' : 'OFF') + ' (applies next match, auto-scales with FPS)'); };
+  $('set-fpstarget').onchange = e => { settings.fpsTarget = Number(e.target.value); saveSettings(settings); toast('FPS target: ' + settings.fpsTarget); };
+  $('set-resolution').oninput = e => { settings.resolution = Number(e.target.value); $('res-label').textContent = settings.resolution + '%'; saveSettings(settings); };
 
   // PWA install
   window.addEventListener('beforeinstallprompt', e => {

@@ -3,7 +3,7 @@
     "express": "^4.19.2",
     "socket.io": "^4.7.5"
   },
-  "description": "SHADOW ESCAPE V2.5 - browser 3D multiplayer survival horror (Three.js + Express + Socket.IO)",
+  "description": "SHADOW ESCAPE V2.6 - browser 3D multiplayer survival horror (Three.js + Express + Socket.IO)",
   "devDependencies": {
     "socket.io-client": "^4.7.5"
   },
@@ -20,5 +20,5 @@
     "test:ai": "node test/ai-test.js"
   },
   "type": "module",
-  "version": "2.5.0"
+  "version": "2.6.0"
 }

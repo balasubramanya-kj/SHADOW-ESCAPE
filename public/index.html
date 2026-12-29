@@ -3,13 +3,13 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-<title>SHADOW ESCAPE V2.5 — Multiplayer Survival Horror</title>
+<title>SHADOW ESCAPE V2.6 — Multiplayer Survival Horror</title>
 <meta name="description" content="SHADOW ESCAPE: 1-6 player 3D multiplayer survival horror in your browser. Find the keys, solve the puzzle, escape the monster.">
 <meta name="theme-color" content="#07080d">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icons/icon.svg">
 <link rel="apple-touch-icon" href="icons/icon.svg">
-<link rel="stylesheet" href="css/style.css?v=2.5.0">
+<link rel="stylesheet" href="css/style.css?v=2.6.0">
 <script type="importmap">
 { "imports": {
   "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
@@ -48,7 +48,7 @@
       <button class="mbtn small" id="btn-help">❓&nbsp; HOW TO PLAY</button>
       <button class="mbtn small hidden" id="btn-install">📲&nbsp; INSTALL APP</button>
     </nav>
-    <p class="version-line">SHADOW ESCAPE <b>v2.5.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
+    <p class="version-line">SHADOW ESCAPE <b>v2.6.0</b> · 1–6 players · PC + mobile · Teen-safe horror</p>
   </div>
 </section>
 
@@ -230,6 +230,15 @@
     </label>
     <label class="set-row">Volume <input type="range" id="set-volume" min="0" max="1" step="0.05"></label>
     <label class="set-row">Look sensitivity <input type="range" id="set-sensitivity" min="0.4" max="2" step="0.1"></label>
+    <label class="set-row check"><input type="checkbox" id="set-hd"> ✨ HD effects (auto-scales with FPS)</label>
+    <label class="set-row">FPS target
+      <select id="set-fpstarget">
+        <option value="30">30 (battery / low-end)</option>
+        <option value="60">60 (smooth, recommended)</option>
+        <option value="120">120 (high-refresh phones)</option>
+      </select>
+    </label>
+    <label class="set-row">Resolution <span id="res-label">100%</span> <input type="range" id="set-resolution" min="50" max="100" step="5"></label>
     <label class="set-row check"><input type="checkbox" id="set-fps"> Show FPS meter</label>
     <label class="set-row check"><input type="checkbox" id="set-invert"> Invert look Y</label>
     <p class="hint">Quality applies to the next match. Dynamic resolution keeps frame rate playable on phones automatically.</p>
@@ -264,6 +273,8 @@
 <section id="screen-game" class="screen game-screen">
   <div id="game-container"></div>
   <div id="vignette"></div>
+  <div id="hd-grain" class="hidden"></div>
+  <div id="error-banner" class="hidden"></div>
   <div id="damage-flash"></div>
   <div id="hud" class="hidden">
     <div id="hud-top">
@@ -342,8 +353,17 @@
 
 <div id="toast" class="hidden"></div>
 <div id="rotate-overlay" class="hidden"><div>🔄<br>Rotate your phone to landscape for the best experience</div></div>
-<div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p></div>
+<div id="loader" class="hidden"><div class="loader-eye">👁️</div><p id="loader-text">Entering the dark…</p><p id="loader-bar-wrap"><span id="loader-bar"></span></p><button class="mbtn small hidden" id="btn-loader-retry">↻ Retry</button></div>
 
-<script type="module" src="js/main.js?v=2.5.0"></script>
+<script>
+window.__seBootTimer = setTimeout(function () {
+  if (!window.__seBooted) {
+    var l = document.getElementById('loader'), t = document.getElementById('loader-text'), b = document.getElementById('btn-loader-retry');
+    if (l && t) { l.classList.remove('hidden'); t.textContent = '⚠️ Slow network — game files (Three.js CDN) are taking long. Check connection, then retry.'; }
+    if (b) { b.classList.remove('hidden'); b.onclick = function () { location.reload(); }; }
+  }
+}, 12000);
+</script>
+<script type="module" src="js/main.js?v=2.6.0"></script>
 </body>
 </html>

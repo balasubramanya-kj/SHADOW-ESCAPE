@@ -1,5 +1,5 @@
 // SHADOW ESCAPE service worker — versioned cache, tolerant install.
-const VERSION = '2.5.0';
+const VERSION = '2.6.0';
 const CACHE = 'shadow-escape-v' + VERSION;
 const ASSETS = [
   '.', 'index.html', 'css/style.css?v=' + VERSION, 'manifest.webmanifest',

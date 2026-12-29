@@ -1,7 +1,7 @@
 // Automated tests: data integrity + two-client Socket.IO multiplayer flow.
 // Usage: start server (PORT=3100 npm start), then: BASE=http://localhost:3100 npm test
 import { io } from 'socket.io-client';
-import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, seasonalEvent } from '../public/js/data.js';
+import { MAPS, MONSTERS, OUTFITS, ACHIEVEMENTS, VERSION, DIFFICULTIES, MODES, SURVIVORS, HAIRSTYLES, BACKPACKS, TORCH_SKINS, EMOTES, seasonalEvent, QUALITY } from '../public/js/data.js';
 import { readFileSync } from 'node:fs';
 
 const BASE = process.env.BASE || 'http://localhost:3100';
@@ -32,6 +32,9 @@ if (unwired.length) console.log('    unwired:', unwired);
 check('touch controls code present', readFileSync(new URL('../public/js/game.js', import.meta.url), 'utf8').includes('joystick'));
 check('current version in UI', html.includes('v' + VERSION));
 check('4 AI difficulties defined', Object.keys(DIFFICULTIES).length === 4);
+check('v2.6 quality tiers cap real lights + HD tiers', QUALITY.low.lights<=2 && QUALITY.medium.lights<=3 && QUALITY.ultra.hd===3 && QUALITY.low.hd===0);
+check('HD + FPS target + resolution settings in UI', html.includes('set-hd') && html.includes('set-fpstarget') && html.includes('set-resolution'));
+check('global error banner present', html.includes('error-banner') && main.includes('showErrorBanner'));
 
 console.log('== HTTP ==');
 const health = await (await fetch(BASE + '/health')).json();

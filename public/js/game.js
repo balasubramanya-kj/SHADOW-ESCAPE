@@ -2,7 +2,7 @@
 // host-authoritative monster/objectives, remote avatars, touch controls.
 import * as THREE from 'three';
 import { QUALITY, outfitById, INVENTORY_SLOTS, difficultyById, MONSTERS, modeById, survivorById, torchById, EMOTES, seasonalEvent } from './data.js';
-import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB } from './world.js';
+import { buildWorld, buildSurvivor, buildMonsterMesh, animateFigure, tryLoadGLB, glowSprite } from './world.js';
 import { MonsterAI } from './monster.js';
 import { audio } from './audio.js';
 
@@ -36,18 +36,30 @@ export class Game {
     this.touch = { joyX: 0, joyY: 0, run: false };
     this.syncTimer = 0; this.hudTimer = 0; this.audioTimer = 0; this.thunderTimer = 8;
     this.fpsFrames = 0; this.fpsTime = 0; this.fps = 60; this.dynScale = 1;
+    this.fpsTarget = [30, 60, 120].includes(this.settings.fpsTarget) ? this.settings.fpsTarget : 60;
+    this.resScale = Math.max(0.5, Math.min(1, (Number(this.settings.resolution) || 100) / 100));
+    this.hdEnabled = this.settings.hd !== false;
+    this.hdTier = this.hdEnabled ? (this.quality.hd ?? 1) : 0;
+    this._dir = new THREE.Vector3();
+    this._errCount = 0; this._errWindowAt = 0; this._interactTimer = 0; this._lastHostAt = 0;
     this.abort = new AbortController();
   }
 
   start() {
     const { container, map, settings } = this;
-    this.renderer = new THREE.WebGLRenderer({ antialias: this.quality.pixelRatio > 1, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, this.quality.pixelRatio));
+    this.renderer = new THREE.WebGLRenderer({ antialias: this.hdTier >= 2, powerPreference: 'high-performance', stencil: false });
+    this.basePixelRatio = Math.min(window.devicePixelRatio || 1, this.quality.pixelRatio) * this.resScale;
+    // Touch devices start slightly under full res; dynamic scaling climbs if FPS headroom.
+    if ('ontouchstart' in window && this.quality.pixelRatio >= 1) this.dynScale = 0.85;
+    this.renderer.setPixelRatio(this.basePixelRatio * this.dynScale);
     this.renderer.setSize(container.clientWidth, container.clientHeight);
     this.renderer.shadowMap.enabled = this.quality.shadows;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap; // cheaper than PCFSoft on phones
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = this.hdTier >= 2 ? 1.28 : 1.15;
+    document.body.classList.toggle('hd-on', this.hdTier >= 2);
+    const grain = document.getElementById('hd-grain');
+    if (grain) grain.classList.toggle('hidden', this.hdTier < 2);
     container.appendChild(this.renderer.domElement);
     this.canvas = this.renderer.domElement;
 
@@ -105,10 +117,27 @@ export class Game {
     // Flashlight
     this.torch = new THREE.SpotLight(torchById(this.look?.torch).color, 60, 30, 0.62, 0.45, 1.4);
     this.torch.castShadow = this.quality.shadows;
-    if (this.torch.shadow) { this.torch.shadow.mapSize.set(1024, 1024); this.torch.shadow.bias = -0.002; }
+    if (this.torch.shadow) { const sm = this.hdTier >= 3 ? 1024 : 512; this.torch.shadow.mapSize.set(sm, sm); this.torch.shadow.bias = -0.002; }
     this.scene.add(this.torch); this.scene.add(this.torch.target);
     this.fillLight = new THREE.PointLight(0xbfd4ff, 1.6, 7, 1.8);
     this.scene.add(this.fillLight);
+    // HD volumetric flashlight cone + dust motes in the beam (quality-gated)
+    this.beamCone = null; this.beamDust = null;
+    if (this.hdTier >= 1) {
+      const cone = new THREE.Mesh(new THREE.ConeGeometry(2.6, 11, 20, 1, true),
+        new THREE.MeshBasicMaterial({ color: torchById(this.look?.torch).color, transparent: true, opacity: 0.055, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending }));
+      cone.rotation.x = -Math.PI / 2; cone.position.z = -5.7;
+      this.beamCone = new THREE.Group(); this.beamCone.add(cone); this.scene.add(this.beamCone);
+      if (this.hdTier >= 2) {
+        const dn = 110, dPos = new Float32Array(dn * 3);
+        for (let i = 0; i < dn; i++) { const z = -Math.random() * 10, r = Math.abs(z) * 0.2 * Math.random(), a = Math.random() * 7;
+          dPos[i*3] = Math.cos(a) * r; dPos[i*3+1] = Math.sin(a) * r; dPos[i*3+2] = z; }
+        const dGeo = new THREE.BufferGeometry();
+        dGeo.setAttribute('position', new THREE.Float32BufferAttribute(dPos, 3));
+        this.beamDust = new THREE.Points(dGeo, new THREE.PointsMaterial({ color: 0xfff2c9, size: 0.035, transparent: true, opacity: 0.75, depthWrite: false, blending: THREE.AdditiveBlending }));
+        this.beamCone.add(this.beamDust);
+      }
+    }
 
     // Monster
     this.difficulty = difficultyById(this.difficultyId);
@@ -119,12 +148,12 @@ export class Game {
       this.monster2Def = others[Math.floor(this.seed) % others.length];
       this.monster2AI = new MonsterAI(this.monster2Def, this.world, { difficulty: this.difficultyId });
       this.monster2AI.pos = { x: -map.size[0] / 2 + 6, z: -map.size[1] / 2 + 6 };
-      this.monster2Mesh = buildMonsterMesh(this.monster2Def);
+      this.monster2Mesh = buildMonsterMesh(this.monster2Def, this.quality.shadows, this.hdTier);
       this.scene.add(this.monster2Mesh);
       if (this.isMonster) this.monster2Mesh.visible = false;
     }
     this.setupModeEntities();
-    this.monsterMesh = buildMonsterMesh(this.monsterDef);
+    this.monsterMesh = buildMonsterMesh(this.monsterDef, this.quality.shadows, this.hdTier);
     this.scene.add(this.monsterMesh);
     if (this.isMonster) this.monsterMesh.visible = false;
     tryLoadGLB('models/monster.glb').then(glb => {
@@ -138,7 +167,7 @@ export class Game {
         ...(p.look || {}), skin: survivorById(p.look?.survivor).skin,
         backpackColor: { canvas:0x7a6a4a, medic:0xe8ecef, neon:0x8a3ae2, void:0x1c1033 }[p.look?.backpack] || 0x7a6a4a,
         torchColor: torchById(p.look?.torch).color,
-      });
+      }, this.quality.shadows);
       mesh.position.set(this.world.spawn.x, 0, this.world.spawn.z);
       const label = this.makeNameSprite(p.name);
       label.position.y = 2.25; mesh.add(label);
@@ -966,8 +995,11 @@ export class Game {
       noise: +p.noise.toFixed(2), hideSpotId: p.hideSpotId, sanity: Math.round(p.sanity), injury: Math.round(p.injury), infected: p.infected, look: this.look,
     });
   }
-  broadcastHostState() {
+  broadcastHostState(force = false) {
     if (!this.isHost || !this.net) return;
+    const now = performance.now();
+    if (!force && now - this._lastHostAt < 120) return; // max ~8Hz (was per-frame in some modes)
+    this._lastHostAt = now;
     this.net.emit('hostState', {
       monster: this.monsterPlayer ? null : this.monsterAI.serialize(),
       monster2: this.monster2AI ? this.monster2AI.serialize() : null,
@@ -1101,7 +1133,7 @@ export class Game {
     if (this.objectives.ended) return;
     this.objectives.ended = true;
     this.objectives.endReason = reason;
-    this.broadcastHostState();
+    this.broadcastHostState(true);
     this.finishFromHost();
   }
   finishFromHost() {
@@ -1255,9 +1287,13 @@ export class Game {
         if (this.isHost) this.checkEndConditions();
       }
     }
-    // hold-to-revive
-    const it = this.nearestInteractable();
-    this.currentInteract = it;
+    // hold-to-revive (interact scan throttled to ~12Hz, was every frame)
+    this._interactTimer -= dt;
+    if (this._interactTimer <= 0 || !this.currentInteract) {
+      this._interactTimer = 0.08;
+      this.currentInteract = this.nearestInteractable();
+    }
+    const it = this.currentInteract;
     if (it?.type === 'revive' && (k.KeyE || this.touchUseHeld)) {
       p.reviveProgress += dt / 3;
       if (p.reviveProgress >= 1) {
@@ -1275,8 +1311,8 @@ export class Game {
       const r = this.remotes.get(this.monsterPlayer.id);
       return r ? { x: r.x, z: r.z, yaw: r.yaw, state: 'chase', speed: r.moving ? 1 : 0 } : { x: 0, z: 0, yaw: 0, state: 'patrol', speed: 0 };
     }
-    const s = this.monsterAI.serialize();
-    return { x: s.x, z: s.z, yaw: s.yaw, state: s.state, speed: s.speed, frozen: s.frozen, detection: s.detection };
+    const ai = this.monsterAI;
+    return { x: ai.pos.x, z: ai.pos.z, yaw: ai.yaw, state: ai.state, speed: ai.speedFactor, frozen: ai.frozen, detection: ai.detection, silent: ai.silent };
   }
 
   updateMonster(dt) {
@@ -1322,10 +1358,10 @@ export class Game {
     }
     const mp = this.monsterPos();
     if (this.monster2Mesh && this.monster2AI) {
-      const s2 = this.monster2AI.serialize();
-      this.monster2Mesh.position.set(s2.x, 0, s2.z);
-      this.monster2Mesh.rotation.y = s2.yaw;
-      animateFigure(this.monster2Mesh, this.elapsed + 2, s2.speed || 0);
+      const ai2 = this.monster2AI;
+      this.monster2Mesh.position.set(ai2.pos.x, 0, ai2.pos.z);
+      this.monster2Mesh.rotation.y = ai2.yaw;
+      animateFigure(this.monster2Mesh, this.elapsed + 2, ai2.speedFactor || 0);
     }
     if (!this.isMonster) {
       this.monsterMesh.position.set(mp.x, 0, mp.z);
@@ -1359,6 +1395,22 @@ export class Game {
   loop() {
     if (this.destroyed) return;
     requestAnimationFrame(() => this.loop());
+    try { this.frame(); }
+    catch (e) { this.onFrameError(e); }
+  }
+  onFrameError(e) {
+    const now = performance.now();
+    if (now - this._errWindowAt > 10000) { this._errWindowAt = now; this._errCount = 0; }
+    this._errCount++;
+    const code = 'SE-' + Math.abs([...String(e?.message || e)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7) % 9000 + 1000);
+    console.error('[SHADOW ESCAPE ' + code + ']', e);
+    if (this._errCount === 1) this.callbacks.onError?.(code, String(e?.message || e));
+    if (this._errCount >= 4) { // repeated failure: recover to menu, don't freeze
+      this.destroyed = true;
+      this.callbacks.onFatal?.(code);
+    }
+  }
+  frame() {
     const dt = Math.min(0.05, this.clock.getDelta());
     this.elapsed += dt;
     const p = this.player;
@@ -1371,7 +1423,7 @@ export class Game {
       }
     }
     const mp = this.updateMonster(dt);
-    this.world.update(dt, this.elapsed);
+    this.world.update(dt, this.elapsed, p);
 
     // camera
     const eye = (this.isSpectator || p.spectator || p.dead) ? 2.6 + p.y : p.hidden ? (p.hideSpot?.type === 'bed' ? 0.45 : 1.45) : p.downed ? 0.55 : p.crouch ? 1.05 : 1.66;
@@ -1390,9 +1442,18 @@ export class Game {
       : p.battery < 40 ? 0.82 : 1;
     this.torch.intensity = p.flashlight && !p.dead && !p.escaped ? 60 * flick : 0;
     this.torch.position.copy(this.camera.position);
-    const dir = new THREE.Vector3();
-    this.camera.getWorldDirection(dir);
-    this.torch.target.position.copy(this.camera.position).addScaledVector(dir, 12);
+    this.camera.getWorldDirection(this._dir);
+    this.torch.target.position.copy(this.camera.position).addScaledVector(this._dir, 12);
+    if (this.beamCone) {
+      const on = p.flashlight && !p.dead && !p.escaped && flick > 0.3;
+      this.beamCone.visible = on;
+      if (on) {
+        this.beamCone.position.copy(this.camera.position);
+        this.beamCone.quaternion.copy(this.camera.quaternion);
+        this.beamCone.children[0].material.opacity = 0.055 * flick * (this.hdTier >= 3 ? 1.5 : 1);
+        if (this.beamDust) this.beamDust.rotation.z = this.elapsed * 0.25;
+      }
+    }
     this.fillLight.position.copy(this.camera.position);
     this.fillLight.intensity = this.isMonster ? 3.2 : 1.4;
 
@@ -1461,25 +1522,23 @@ export class Game {
 
     // replay-lite recording (2 frames/sec, capped)
     this.replayTimer -= dt;
-    if (this.replayTimer <= 0 && this.replay.frames.length < 2400) {
+    if (this.replayTimer <= 0 && this.replay.frames.length < 1200) {
       this.replayTimer = 0.5;
       this.replay.frames.push({
         t: +this.elapsed.toFixed(1),
         me: [+p.x.toFixed(1), +p.z.toFixed(1)],
-        mon: this.monster ? [+this.monster.x.toFixed(1), +this.monster.z.toFixed(1)] : null,
+        mon: [+mp.x.toFixed(1), +mp.z.toFixed(1)],
         others: [...this.remotes.values()].map(r => [+r.x.toFixed(1), +r.z.toFixed(1), r.role === 'monster' ? 1 : 0]),
-        hp: Math.round(p.health), keys: this.objectives.keys,
+        hp: Math.round(p.health), keys: this.objectives.keysCollected,
       });
     }
-    // LOD: hide small props far away on low quality
-    if (this.quality.lod) {
-      this.lodTimer = (this.lodTimer || 0) - dt;
-      if (this.lodTimer <= 0) {
-        this.lodTimer = 0.6;
-        for (const it of this.world.itemMeshes) {
-          if (!it.taken) it.mesh.visible = Math.hypot(it.x - p.x, it.z - p.z) < this.quality.lod;
-        }
-        for (const fp of this.world.fogPlanes) fp.visible = Math.hypot(fp.position.x - p.x, fp.position.z - p.z) < this.quality.lod * 1.6;
+    // LOD: hide far items on every quality (0.6s cadence)
+    this.lodTimer = (this.lodTimer || 0) - dt;
+    if (this.lodTimer <= 0) {
+      this.lodTimer = 0.6;
+      const lod = (this.quality.lod || 36) + 14;
+      for (const it of this.world.itemMeshes.values()) {
+        if (!it.taken) { const vis = Math.hypot(it.x - p.x, it.z - p.z) < lod; it.mesh.visible = vis; if (it.glow) it.glow.visible = vis; }
       }
     }
     for (let i = this.pings.length - 1; i >= 0; i--) {
@@ -1552,25 +1611,31 @@ export class Game {
     // networking sync
     this.syncTimer -= dt;
     if (this.net && this.syncTimer <= 0) {
-      this.syncTimer = 0.1;
+      this.syncTimer = 0.08; // 12.5Hz transforms, remotes interpolate
       this.sendPlayerState();
       if (this.isHost) this.broadcastHostState();
     }
 
-    // FPS + dynamic resolution
+    // FPS + dynamic resolution (0.5s rolling window vs FPS target).
+    // HD grain/bloom drop BEFORE resolution when struggling.
     this.fpsFrames++; this.fpsTime += dt;
-    if (this.fpsTime >= 1) {
+    if (this.fpsTime >= 0.5) {
       this.fps = Math.round(this.fpsFrames / this.fpsTime);
       this.fpsFrames = 0; this.fpsTime = 0;
-      const base = Math.min(window.devicePixelRatio || 1, this.quality.pixelRatio);
-      if (this.fps < 28 && this.dynScale > 0.55) { this.dynScale = Math.max(0.55, this.dynScale - 0.15); this.renderer.setPixelRatio(base * this.dynScale); }
-      else if (this.fps > 55 && this.dynScale < 1) { this.dynScale = Math.min(1, this.dynScale + 0.1); this.renderer.setPixelRatio(base * this.dynScale); }
+      const target = this.fpsTarget;
+      let changed = false;
+      if (this.fps < target * 0.8 && this.dynScale > 0.5) { this.dynScale = Math.max(0.5, this.dynScale - 0.12); changed = true; }
+      else if (this.fps > target * 0.96 && this.dynScale < 1) { this.dynScale = Math.min(1, this.dynScale + 0.06); changed = true; }
+      if (changed) this.renderer.setPixelRatio(this.basePixelRatio * this.dynScale);
+      const grain = document.getElementById('hd-grain');
+      if (grain && this.hdTier >= 2) grain.classList.toggle('hidden', this.fps < target * 0.75);
+      if (this.beamDust) this.beamDust.visible = this.fps >= target * 0.7;
     }
 
     // HUD (throttled)
     this.hudTimer -= dt;
     if (this.hudTimer <= 0) {
-      this.hudTimer = 0.1;
+      this.hudTimer = 0.12;
       const dist = Math.hypot(mp.x - p.x, mp.z - p.z);
       this.callbacks.onHUD?.({
         health: Math.round(p.health), stamina: Math.round(p.stamina), battery: Math.round(p.battery),
@@ -1593,6 +1658,8 @@ export class Game {
 
   destroy() {
     this.destroyed = true;
+    document.body.classList.remove('hd-on');
+    document.getElementById('hd-grain')?.classList.add('hidden');
     this.abort.abort();
     audio.stopAmbience();
     this.unlockPointer();

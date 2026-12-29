@@ -4,29 +4,61 @@
 import * as THREE from 'three';
 import { mulberry32 } from './data.js';
 
-function canvasTexture(base, speck, tiles = 6, grout = 'rgba(0,0,0,0.35)') {
-  const c = document.createElement('canvas'); c.width = c.height = 256;
+function canvasTexture(base, speck, tiles = 6, grout = 'rgba(0,0,0,0.35)', size = 256) {
+  const S = size, c = document.createElement('canvas'); c.width = c.height = S;
   const g = c.getContext('2d');
-  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 2600; i++) {
+  g.fillStyle = base; g.fillRect(0, 0, S, S);
+  const speckN = Math.round(2600 * (S / 256) ** 2);
+  for (let i = 0; i < speckN; i++) {
     g.fillStyle = `rgba(${speck},${Math.random() * 0.16})`;
-    g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
+    g.fillRect(Math.random() * S, Math.random() * S, Math.max(1, S / 128), Math.max(1, S / 128));
   }
-  // stains / wear streaks
+  if (S >= 512) { // HD detail: cracks, chips, grime blotches
+    g.strokeStyle = 'rgba(0,0,0,0.28)'; g.lineWidth = Math.max(1, S / 512);
+    for (let i = 0; i < 26; i++) {
+      let x = Math.random() * S, y = Math.random() * S;
+      g.beginPath(); g.moveTo(x, y);
+      for (let k = 0; k < 5; k++) { x += (Math.random() - .5) * S / 6; y += (Math.random() - .5) * S / 6; g.lineTo(x, y); }
+      g.stroke();
+    }
+    for (let i = 0; i < 40; i++) {
+      const r = 6 + Math.random() * S / 9, x = Math.random() * S, y = Math.random() * S;
+      const gr = g.createRadialGradient(x, y, 0, x, y, r);
+      gr.addColorStop(0, `rgba(0,0,0,${0.05 + Math.random() * 0.12})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, 7); g.fill();
+    }
+  }
   for (let i = 0; i < 14; i++) {
     g.fillStyle = `rgba(0,0,0,${0.05 + Math.random() * 0.1})`;
-    const x = Math.random() * 256; g.fillRect(x, Math.random() * 128, 3 + Math.random() * 10, 60 + Math.random() * 160);
+    const x = Math.random() * S; g.fillRect(x, Math.random() * S / 2, (3 + Math.random() * 10) * S / 256, (60 + Math.random() * 160) * S / 256);
   }
-  g.strokeStyle = grout; g.lineWidth = 2;
-  const step = 256 / tiles;
+  g.strokeStyle = grout; g.lineWidth = Math.max(1, S / 128);
+  const step = S / tiles;
   for (let i = 0; i <= tiles; i++) {
-    g.beginPath(); g.moveTo(i * step, 0); g.lineTo(i * step, 256); g.stroke();
-    g.beginPath(); g.moveTo(0, i * step); g.lineTo(256, i * step); g.stroke();
+    g.beginPath(); g.moveTo(i * step, 0); g.lineTo(i * step, S); g.stroke();
+    g.beginPath(); g.moveTo(0, i * step); g.lineTo(S, i * step); g.stroke();
   }
   const tex = new THREE.CanvasTexture(c);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = S >= 512 ? 8 : S >= 256 ? 4 : 1;
   return tex;
+}
+// Cheap additive glow sprite (fake bloom) — replaces per-item PointLights,
+// which were the #1 phone lag source (~22 real lights in every map).
+let _glowTex = null;
+export function glowSprite(color, scale = 1.6, opacity = 0.55) {
+  if (!_glowTex) {
+    const c = document.createElement('canvas'); c.width = c.height = 128;
+    const g = c.getContext('2d');
+    const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,0.45)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+    _glowTex = new THREE.CanvasTexture(c);
+  }
+  const spr = new THREE.Sprite(new THREE.SpriteMaterial({ map: _glowTex, color, transparent: true, opacity, depthWrite: false, blending: THREE.AdditiveBlending }));
+  spr.scale.set(scale, scale, 1);
+  return spr;
 }
 const hex = n => '#' + n.toString(16).padStart(6, '0');
 
@@ -40,7 +72,7 @@ export async function tryLoadGLB(url) {
   } catch { return null; }
 }
 
-export function buildSurvivor(color, look = {}) {
+export function buildSurvivor(color, look = {}, shadows = false) {
   const grp = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
   const dark = new THREE.MeshStandardMaterial({ color: 0x22262e, roughness: 0.9 });
@@ -88,11 +120,11 @@ export function buildSurvivor(color, look = {}) {
     new THREE.MeshBasicMaterial({ color: look.torchColor || 0xfff2c9, transparent: true, opacity: 0.07, depthWrite: false, side: THREE.DoubleSide }));
   cone.rotation.x = -Math.PI / 2; cone.position.set(0, -0.62, -3.6); cone.visible = false; armR.add(cone);
   grp.userData = { armL, armR, legL, legR, head, body, cone };
-  grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  if (shadows) grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
   return grp;
 }
 
-export function buildMonsterMesh(def) {
+export function buildMonsterMesh(def, shadows = false, hd = 1) {
   const grp = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color: def.color, roughness: 0.95, transparent: def.id === 'phantom', opacity: def.id === 'phantom' ? 0.82 : 1 });
   const s = def.scale;
@@ -124,9 +156,14 @@ export function buildMonsterMesh(def) {
   const armR = mkArm(0.48 * s, def.id === 'crawler' ? 0.7 : 1.05);
   const legL = mkArm(-0.2 * s, 0.7); legL.position.y = (def.id === 'crawler' ? 0.6 : 0.85) * s; legL.position.z = def.id === 'crawler' ? 0.45 * s : 0;
   const legR = mkArm(0.2 * s, 0.7); legR.position.y = legL.position.y; legR.position.z = legL.position.z;
-  const glow = new THREE.PointLight(def.eye, 2.2, 6, 1.8); glow.position.y = 1.6 * s; grp.add(glow);
+  // Eye glow = additive sprite (fake bloom), NOT a real point light.
+  const glow = glowSprite(def.eye, hd >= 2 ? 1.5 : 1.0, 0.5);
+  glow.position.set(0, head.position.y + 0.03, head.position.z - 0.22 * s); grp.add(glow);
+  if (hd >= 2) { // rim light sprite behind body for HD silhouette pop
+    const rim = glowSprite(def.eye, 3.4, 0.16); rim.position.set(0, 1.4 * s, 0.5); grp.add(rim);
+  }
   grp.userData = { armL, armR, legL, legR, head, body, mat, glow };
-  grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
+  if (shadows) grp.traverse(o => { if (o.isMesh) o.castShadow = true; });
   return grp;
 }
 
@@ -154,13 +191,15 @@ export function animateFigure(grp, t, speedFactor, crouch = false, downed = fals
 }
 
 export function buildWorld(scene, map, seed, quality) {
+  quality = { particles: 340, lod: 36, lights: 3, hd: 1, tex: 256, fogPlanes: 3, shadows: false, ...quality };
+  const HD = quality.hd, TEX = quality.tex;
   const rng = mulberry32(map.seed * 100000 + (seed % 100000));
   const [W, D] = map.size;
   const outdoor = ['rain','snow','storm'].includes(map.weather);
   const group = new THREE.Group(); scene.add(group);
   const colliders = [];      // {minX,maxX,minZ,maxZ, door?}
   const wallColliders = [];  // for line-of-sight
-  const doors = [], interactables = [], hideSpots = [], vents = [], flickerLights = [];
+  const doors = [], interactables = [], hideSpots = [], vents = [], flickerLights = [], cullables = [];
 
   scene.background = new THREE.Color(map.fog);
   scene.fog = new THREE.FogExp2(map.fog, map.fogDensity);
@@ -168,10 +207,11 @@ export function buildWorld(scene, map, seed, quality) {
   const moon = new THREE.DirectionalLight(map.light, outdoor ? 0.55 : 0.18);
   moon.position.set(30, 50, -20); scene.add(moon);
 
-  const floorTex = canvasTexture(hex(map.floor), '255,255,255', 4);
+  const floorTex = canvasTexture(hex(map.floor), '255,255,255', 4, 'rgba(0,0,0,0.35)', TEX);
   floorTex.repeat.set(W / 4, D / 4);
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(W, D),
-    new THREE.MeshStandardMaterial({ map: floorTex, roughness: outdoor ? 0.55 : 0.9, metalness: outdoor ? 0.15 : 0 }));
+    new THREE.MeshStandardMaterial({ map: floorTex, bumpMap: HD >= 1 ? floorTex : null, bumpScale: 0.6,
+      roughness: HD >= 2 ? 0.38 : outdoor ? 0.55 : 0.9, metalness: HD >= 2 ? 0.28 : outdoor ? 0.15 : 0 })); // HD wet sheen
   floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; group.add(floor);
 
   if (!outdoor) {
@@ -181,28 +221,39 @@ export function buildWorld(scene, map, seed, quality) {
     // stars
     const starGeo = new THREE.BufferGeometry();
     const pts = [];
-    for (let i = 0; i < 500; i++) pts.push((rng() - 0.5) * 300, 40 + rng() * 60, (rng() - 0.5) * 300);
+    for (let i = 0; i < (HD >= 2 ? 650 : 260); i++) pts.push((rng() - 0.5) * 300, 40 + rng() * 60, (rng() - 0.5) * 300);
     starGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     group.add(new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xcfe0ff, size: 0.5, fog: false })));
+    if (HD >= 1) { // HD moon disc + halo
+      const moonSpr = glowSprite(0xeaf2ff, HD >= 2 ? 26 : 16, 0.95);
+      moonSpr.position.set(70, 62, -110); group.add(moonSpr);
+      const halo = glowSprite(0x8fb4ff, HD >= 2 ? 64 : 40, 0.28);
+      halo.position.copy(moonSpr.position); group.add(halo);
+    }
   }
 
-  const wallTex = canvasTexture(hex(map.wall), '0,0,0', 3);
-  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.95 });
+  const wallTex = canvasTexture(hex(map.wall), '0,0,0', 3, 'rgba(0,0,0,0.35)', TEX);
+  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, bumpMap: HD >= 1 ? wallTex : null, bumpScale: 0.8, roughness: 0.95 });
   const trimMat = new THREE.MeshStandardMaterial({ color: map.accent, roughness: 0.8 });
 
+  const _geoCache = new Map(), _matCache = new Map();
+  const boxGeo = (w, h, d) => { const k = w.toFixed(2)+','+h.toFixed(2)+','+d.toFixed(2);
+    if (!_geoCache.has(k)) _geoCache.set(k, new THREE.BoxGeometry(w, h, d)); return _geoCache.get(k); };
   function addWall(x, z, w, d, h = 4.2) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMat);
-    m.position.set(x, h / 2, z); m.castShadow = true; m.receiveShadow = true; group.add(m);
+    const m = new THREE.Mesh(boxGeo(w, h, d), wallMat);
+    m.position.set(x, h / 2, z); m.castShadow = quality.shadows; m.receiveShadow = quality.shadows; group.add(m);
     const col = { minX: x - w / 2, maxX: x + w / 2, minZ: z - d / 2, maxZ: z + d / 2 };
     colliders.push(col); wallColliders.push(col);
     return m;
   }
   function addBox(x, z, w, d, h, color, opts = {}) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d),
-      new THREE.MeshStandardMaterial({ color, roughness: opts.rough ?? 0.9, metalness: opts.metal ?? 0, emissive: opts.emissive ?? 0x000000, emissiveIntensity: opts.emissiveIntensity ?? 1 }));
+    const mk = [color, opts.rough ?? 0.9, opts.metal ?? 0, opts.emissive ?? 0, opts.emissiveIntensity ?? 1].join('|');
+    if (!_matCache.has(mk)) _matCache.set(mk, new THREE.MeshStandardMaterial({ color, roughness: opts.rough ?? 0.9, metalness: opts.metal ?? 0, emissive: opts.emissive ?? 0x000000, emissiveIntensity: opts.emissiveIntensity ?? 1 }));
+    const m = new THREE.Mesh(boxGeo(w, h, d), _matCache.get(mk));
     m.position.set(x, opts.y ?? h / 2, z);
     if (opts.ry) m.rotation.y = opts.ry;
-    m.castShadow = true; m.receiveShadow = true; group.add(m);
+    m.castShadow = quality.shadows; m.receiveShadow = quality.shadows; group.add(m);
+    if (Math.max(w, d) < 6) cullables.push(m); // distance-culled in update()
     if (!opts.noCollide) {
       const hw = opts.ry ? Math.max(w, d) / 2 : w / 2, hd = opts.ry ? Math.max(w, d) / 2 : d / 2;
       colliders.push({ minX: x - hw, maxX: x + hw, minZ: z - hd, maxZ: z + hd });
@@ -248,7 +299,7 @@ export function buildWorld(scene, map, seed, quality) {
     if (spot.vertical) pivot.position.set(spot.x, 0, spot.z - 1.2); else pivot.position.set(spot.x - 1.2, 0, spot.z);
     const panel = new THREE.Mesh(new THREE.BoxGeometry(spot.vertical ? 0.12 : 2.4, 3.1, spot.vertical ? 2.4 : 0.12), doorMat);
     panel.position.set(spot.vertical ? 0 : 1.2, 1.55, spot.vertical ? 1.2 : 0);
-    panel.castShadow = true; pivot.add(panel);
+    panel.castShadow = quality.shadows; pivot.add(panel);
     const knob = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 8), new THREE.MeshStandardMaterial({ color: 0xc9a84c, metalness: 0.8, roughness: 0.3 }));
     knob.position.set(spot.vertical ? 0.12 : 2.1, 1.1, spot.vertical ? 2.1 : 0.12); pivot.add(knob);
     group.add(pivot);
@@ -276,9 +327,9 @@ export function buildWorld(scene, map, seed, quality) {
     const ry = rng() < 0.5 ? 0 : Math.PI / 2;
     if (map.prop === 'tree') {
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.32, 2.6, 7), new THREE.MeshStandardMaterial({ color: 0x3d2c1e, roughness: 1 }));
-      trunk.position.set(x, 1.3, z); trunk.castShadow = true; group.add(trunk);
+      trunk.position.set(x, 1.3, z); trunk.castShadow = quality.shadows; group.add(trunk); cullables.push(trunk);
       const crown = new THREE.Mesh(new THREE.ConeGeometry(1.5 + rng(), 3.6, 8), new THREE.MeshStandardMaterial({ color: propColors.tree, roughness: 1 }));
-      crown.position.set(x, 4.2, z); crown.castShadow = true; group.add(crown);
+      crown.position.set(x, 4.2, z); crown.castShadow = quality.shadows; group.add(crown); cullables.push(crown);
       colliders.push({ minX: x - 0.4, maxX: x + 0.4, minZ: z - 0.4, maxZ: z + 0.4 });
     } else if (map.prop === 'house') {
       addBox(x, z, 4.4, 3.6, 3.2, propColors.house, { ry });
@@ -358,19 +409,26 @@ export function buildWorld(scene, map, seed, quality) {
 
   // Flickering lights
   const lightPositions = [[-W / 4, -D / 4], [W / 4, -D / 4], [-W / 4, D / 4], [W / 4, D / 4], [0, 0]];
-  for (const [lx, lz] of lightPositions) {
-    const pl = new THREE.PointLight(map.light, 14, 20, 1.7);
-    pl.position.set(lx, 3.6, lz); group.add(pl);
+  lightPositions.forEach(([lx, lz], li) => {
+    let pl = null;
+    if (li < quality.lights) { // only N real lights; others are glow sprites
+      pl = new THREE.PointLight(map.light, 14, 20, 1.7);
+      pl.position.set(lx, 3.6, lz); group.add(pl);
+    }
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), new THREE.MeshBasicMaterial({ color: map.light }));
-    bulb.position.copy(pl.position); group.add(bulb);
-    flickerLights.push({ light: pl, bulb, base: 14, phase: rng() * 10 });
-  }
+    bulb.position.set(lx, 3.6, lz); group.add(bulb);
+    const halo = glowSprite(map.light, HD >= 2 ? 3.2 : 2.2, 0.4);
+    halo.position.copy(bulb.position); group.add(halo);
+    flickerLights.push({ light: pl, bulb, halo, base: 14, phase: rng() * 10, x: lx, z: lz });
+  });
 
   // Escape door (east wall) + sign
   const escFrame = addBox(W / 2 - 0.55, escapePos.z, 0.35, 2.6, 3.4, 0x2c4a3a, { metal: 0.5, rough: 0.4 });
   const escDoorMesh = addBox(W / 2 - 0.8, escapePos.z, 0.18, 2.1, 3.0, 0x35684e, { metal: 0.6, rough: 0.35, emissive: 0xff3b30, emissiveIntensity: 0.25 });
   const escLight = new THREE.PointLight(0xff3b30, 10, 12, 1.6);
   escLight.position.set(W / 2 - 2, 3.4, escapePos.z); group.add(escLight);
+  const escGlow = glowSprite(0xff3b30, 4.2, 0.5);
+  escGlow.position.set(W / 2 - 1.4, 2.2, escapePos.z); group.add(escGlow);
   const sign = addBox(W / 2 - 0.75, escapePos.z, 0.08, 1.6, 0.4, 0x10281c, { y: 3.65, noCollide: true, emissive: 0x2eff8a, emissiveIntensity: 0.9 });
   interactables.push({ id: 'escape', type: 'escape', x: escapePos.x, z: escapePos.z, radius: 3, label: 'Escape Door' });
 
@@ -397,8 +455,8 @@ export function buildWorld(scene, map, seed, quality) {
   function addItem(id, type, label, build) {
     const pos = pick();
     const mesh = build(); mesh.position.set(pos.x, 0.9, pos.z); group.add(mesh);
-    const glow = new THREE.PointLight(type === 'key' ? 0xffd34d : type === 'battery' ? 0x57ff8a : 0xff6a6a, 3.5, 5, 1.8);
-    glow.position.set(pos.x, 1.1, pos.z); group.add(glow);
+    const glow = glowSprite(type === 'key' ? 0xffd34d : type === 'battery' ? 0x57ff8a : 0xff6a6a, HD >= 2 ? 2.0 : 1.5, 0.55);
+    glow.position.set(pos.x, 1.0, pos.z); group.add(glow);
     const item = { id, type, x: pos.x, z: pos.z, radius: 2.4, label, mesh, glow, taken: false };
     interactables.push(item); itemMeshes.set(id, item);
     return item;
@@ -502,7 +560,7 @@ export function buildWorld(scene, map, seed, quality) {
   }
   // Layered volumetric-style fog planes
   const fogPlanes = [];
-  for (let i = 0; i < 7; i++) {
+  for (let i = 0; i < quality.fogPlanes; i++) {
     const fp = new THREE.Mesh(new THREE.PlaneGeometry(W * .8, 2.6),
       new THREE.MeshBasicMaterial({ color: map.fog, transparent: true, opacity: .16, depthWrite: false, side: THREE.DoubleSide }));
     fp.position.set((rng()-.5)*W*.4, 1.1 + rng(), (rng()-.5)*D*.8);
@@ -560,6 +618,7 @@ export function buildWorld(scene, map, seed, quality) {
     setEscapeUnlocked(v) {
       this.escapeUnlocked = v;
       escLight.color.set(v ? 0x2eff8a : 0xff3b30);
+      escGlow.material.color.set(v ? 0x2eff8a : 0xff3b30);
       escDoorMesh.material.emissive.set(v ? 0x1d7a44 : 0xff3b30);
     },
     pushables,
@@ -636,7 +695,9 @@ export function buildWorld(scene, map, seed, quality) {
       }
       return false;
     },
-    update(dt, t) {
+    _frame: 0, _cullTimer: 0,
+    update(dt, t, camPos) {
+      this._frame++;
       for (const door of doors) {
         if (door.barricadeHp > 0) door.target = 0;
         door.open += (door.target - door.open) * Math.min(1, dt * 5);
@@ -650,8 +711,22 @@ export function buildWorld(scene, map, seed, quality) {
       for (const fl of flickerLights) {
         const n = Math.sin(t * 23 + fl.phase) * Math.sin(t * 7.3 + fl.phase * 2);
         const flick = n > 0.86 ? 0.15 : 1 - Math.max(0, n) * 0.18;
-        fl.light.intensity = fl.base * flick;
-        fl.bulb.material.color.setHex(map.light).multiplyScalar(0.4 + flick * 0.6);
+        if (fl.light) fl.light.intensity = fl.base * flick;
+        if (fl.halo) fl.halo.material.opacity = 0.4 * flick * (world.power ? 1 : 0.35);
+        fl.bulb.visible = flick > 0.2;
+      }
+      // distance culling for small props (0.5s cadence, all qualities)
+      if (camPos) {
+        this._cullTimer -= dt;
+        if (this._cullTimer <= 0) {
+          this._cullTimer = 0.5;
+          const maxD = quality.lod + 18, maxD2 = maxD * maxD;
+          for (const m of cullables) {
+            const dx = m.position.x - camPos.x, dz = m.position.z - camPos.z;
+            m.visible = dx * dx + dz * dz < maxD2;
+          }
+          for (const fp of fogPlanes) fp.visible = Math.hypot(fp.position.x - camPos.x, fp.position.z - camPos.z) < maxD;
+        }
       }
       screen.material.emissiveIntensity = 0.6 + Math.sin(t * 3) * 0.3;
       for (const mv of movers) {
@@ -660,14 +735,18 @@ export function buildWorld(scene, map, seed, quality) {
       }
       waterMeshes.forEach((w, i) => { w.position.y = 0.03 + Math.sin(t * 1.4 + i * 2) * 0.015; w.rotation.z += dt * 0.01; });
       fogPlanes.forEach((fp, i) => { fp.position.x += Math.sin(t * .12 + i) * dt * .35; fp.rotation.y += dt * .015; });
-      const arr = pGeo.attributes.position.array;
-      const fall = world.weather === 'snow' ? 2.2 : (world.weather === 'rain' || world.weather === 'storm') ? 16 : outdoor ? 8 : 0.35;
-      for (let i = 0; i < pCount; i++) {
-        arr[i * 3 + 1] -= fall * dt * (0.7 + (i % 5) * 0.12);
-        if (!outdoor) arr[i * 3] += Math.sin(t + i) * dt * 0.15;
-        if (arr[i * 3 + 1] < 0) arr[i * 3 + 1] = outdoor ? 12 : 4;
+      // particles: update every 2nd frame with doubled dt (half CPU + upload)
+      if (this._frame % 2 === 0) {
+        const arr = pGeo.attributes.position.array;
+        const fall = world.weather === 'snow' ? 2.2 : (world.weather === 'rain' || world.weather === 'storm') ? 16 : outdoor ? 8 : 0.35;
+        const pdt = dt * 2;
+        for (let i = 0; i < pCount; i++) {
+          arr[i * 3 + 1] -= fall * pdt * (0.7 + (i % 5) * 0.12);
+          if (!outdoor) arr[i * 3] += Math.sin(t + i) * pdt * 0.15;
+          if (arr[i * 3 + 1] < 0) arr[i * 3 + 1] = outdoor ? 12 : 4;
+        }
+        pGeo.attributes.position.needsUpdate = true;
       }
-      pGeo.attributes.position.needsUpdate = true;
     },
     dispose(scene) {
       scene.remove(group);

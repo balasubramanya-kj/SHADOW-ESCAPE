@@ -1,5 +1,5 @@
-// SHADOW ESCAPE V2.5 — shared game data (original content only).
-export const VERSION = '2.5.0';
+// SHADOW ESCAPE V2.6 — shared game data (original content only).
+export const VERSION = '2.6.0';
 
 export const MAPS = [
   { id: 'hospital', name: 'Abandoned Hospital', icon: '🏥', seed: 1101, size: [64, 48], keys: 3, time: 420,
@@ -159,11 +159,13 @@ export const ACHIEVEMENTS = [
   { id: 'daily_devotee', name: 'Daily Devotee', desc: 'Complete 7 daily missions.', check: p => (p.statsExtra?.dailyDone || 0) >= 7 },
 ];
 
+// v2.6 perf/HD presets. lights = max REAL point lights in world (rest are
+// cheap additive glow sprites); hd = HD effect tier 0..3; tex = texture px.
 export const QUALITY = {
-  low:    { label: 'Low',    pixelRatio: 0.75, shadows: false, particles: 200,  fog: true, lod: 26 },
-  medium: { label: 'Medium', pixelRatio: 1.0,  shadows: false, particles: 600,  fog: true, lod: 40 },
-  high:   { label: 'High',   pixelRatio: 1.5,  shadows: true,  particles: 1200, fog: true },
-  ultra:  { label: 'Ultra',  pixelRatio: 2.0,  shadows: true,  particles: 2400, fog: true },
+  low:    { label: 'Low',    pixelRatio: 0.7,  shadows: false, particles: 140,  fog: true, lod: 24, lights: 2, hd: 0, tex: 128, fogPlanes: 0 },
+  medium: { label: 'Medium', pixelRatio: 1.0,  shadows: false, particles: 340,  fog: true, lod: 36, lights: 3, hd: 1, tex: 256, fogPlanes: 3 },
+  high:   { label: 'High',   pixelRatio: 1.35, shadows: true,  particles: 700,  fog: true, lod: 55, lights: 5, hd: 2, tex: 512, fogPlanes: 5 },
+  ultra:  { label: 'Ultra',  pixelRatio: 1.75, shadows: true,  particles: 1100, fog: true, lod: 80, lights: 6, hd: 3, tex: 1024, fogPlanes: 7 },
 };
 
 export const DIFFICULTIES = {

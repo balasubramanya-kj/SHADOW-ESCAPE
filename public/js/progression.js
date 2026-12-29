@@ -10,16 +10,33 @@ const DEFAULT_PROFILE = {
   friends: [], recentPlayers: [], history: [], look: { survivor:'default', hair:'cap', backpack:'none', torch:'classic' },
   missions: {}, statsExtra: { barricades:0, bottles:0, pings:0, emotes:0, tasks:0, winsByMode:{} },
 };
-const DEFAULT_SETTINGS = { quality: 'medium', volume: 0.8, sensitivity: 1.0, fpsMeter: true, invertY: false };
+const DEFAULT_SETTINGS = { quality: 'auto', volume: 0.8, sensitivity: 1.0, fpsMeter: true, invertY: false, hd: true, fpsTarget: 60, resolution: 100 };
 
 export function loadProfile() {
-  try { return { ...DEFAULT_PROFILE, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; }
-  catch { return { ...DEFAULT_PROFILE }; }
+  try {
+    const p = { ...DEFAULT_PROFILE, ...JSON.parse(localStorage.getItem(KEY) || '{}') };
+    if (!Array.isArray(p.achievements)) p.achievements = [];
+    if (!Array.isArray(p.blocked)) p.blocked = [];
+    if (!Array.isArray(p.friends)) p.friends = [];
+    if (!Array.isArray(p.history)) p.history = [];
+    if (!Array.isArray(p.localScores)) p.localScores = [];
+    if (!p.escapedMaps || typeof p.escapedMaps !== 'object') p.escapedMaps = {};
+    if (!p.look || typeof p.look !== 'object') p.look = { ...DEFAULT_PROFILE.look };
+    if (!Number.isFinite(p.xp) || p.xp < 0) p.xp = 0;
+    return p;
+  } catch { return { ...DEFAULT_PROFILE }; }
 }
 export function saveProfile(p) { try { localStorage.setItem(KEY, JSON.stringify(p)); } catch {} }
 export function loadSettings() {
-  try { return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; }
-  catch { return { ...DEFAULT_SETTINGS }; }
+  try {
+    const s = { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') };
+    if (!['auto','low','medium','high','ultra'].includes(s.quality)) s.quality = 'auto';
+    if (![30,60,120].includes(s.fpsTarget)) s.fpsTarget = 60;
+    s.resolution = Math.max(50, Math.min(100, Number(s.resolution) || 100));
+    s.volume = Math.max(0, Math.min(1, Number(s.volume) || 0.8));
+    s.sensitivity = Math.max(0.4, Math.min(2, Number(s.sensitivity) || 1));
+    return s;
+  } catch { return { ...DEFAULT_SETTINGS }; }
 }
 export function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch {} }
 
